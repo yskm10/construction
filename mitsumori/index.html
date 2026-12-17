@@ -236,7 +236,7 @@ async function enter(){
  try{
   const o=await sb.rpc('is_owner');
   if(o.error)throw o.error;
-  if(!o.data){await sb.auth.signOut();state.view='login';renderLogin('このアカウントには見積システムの利用権限がありません(店主アカウントのみ利用できます)。');return}
+  if(!o.data){await sb.auth.signOut();state.view='login';renderLogin('このアカウントには見積システムの利用権限がありません(オーナーアカウントのみ利用できます)。');return}
   const n=await loadCloud();
   if(n===0&&legacy&&confirm('この端末のブラウザに保存されている見積 '+legacy.estimates.length+'件 をクラウドに取り込みますか?'))importEstimates(legacy.estimates);
   state.view='list';render();
@@ -260,7 +260,7 @@ function renderLogin(msg){
  <label class="hint" style="display:block;margin-top:8px">パスワード</label><input id="lg-p" type="password" autocomplete="current-password">
  <div class="warn" id="lg-m" style="margin-top:6px">${esc(msg||'')}</div>
  <button class="pri" style="width:100%;margin-top:10px" data-a="login">ログイン</button>
- <p class="hint">POS・経費帳と同じ店主アカウントでログインします。</p></div>`;
+ <p class="hint">POS・経費帳と同じオーナーアカウントでログインします。</p></div>`;
 }
 async function boot(){
  if(!window.supabase){$app.innerHTML='<div class="card warn">通信ライブラリを読み込めませんでした。ネットワークを確認して再読み込みしてください。</div>';return}

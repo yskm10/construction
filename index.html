@@ -31,14 +31,14 @@
   var token = store.get('kj_token');
   var companyName = store.get('kj_company') || '';
   var busy = false; // 写真送信中
-  // 'company' = 請負会社(ID・パスワード方式) / 'owner' = 店主(admin.html・home.html と同じ Supabase Auth)
-  // 店主モードは全案件の写真を見て、追加できる(agents/portal.html の店主モードと同じ方式)
+  // 'company' = 請負会社(ID・パスワード方式) / 'owner' = オーナー(admin.html・home.html と同じ Supabase Auth)
+  // オーナーモードは全案件の写真を見て、追加できる(agents/portal.html のオーナーモードと同じ方式)
   var mode = null;
   var loginKind = store.get('kj_login_kind') === 'owner' ? 'owner' : 'company';
   function T(companyText, ownerText) { return mode === 'owner' ? ownerText : companyText; }
 
-  // ---- 店主モード用の Supabase クライアント ----
-  // 請負会社の画面を重くしないよう、店主ログインを使うときだけ読み込む
+  // ---- オーナーモード用の Supabase クライアント ----
+  // 請負会社の画面を重くしないよう、オーナーログインを使うときだけ読み込む
   var sb = null, sbLoading = null;
   function loadSb() {
     if (sb) return Promise.resolve(sb);
@@ -57,7 +57,7 @@
     }
     return sbLoading;
   }
-  // 同じドメインで店主がログイン済みなら、Supabase のセッションが localStorage に残っている
+  // 同じドメインでオーナーがログイン済みなら、Supabase のセッションが localStorage に残っている
   function hasOwnerSessionHint() {
     try {
       for (var i = 0; i < localStorage.length; i++) { if (/^sb-.+-auth-token$/.test(localStorage.key(i) || '')) return true; }
@@ -74,10 +74,10 @@
     return ownerRpc('is_owner').then(function (d) { return d === true; });
   }
   function isOwnerExpired(e) { return mode === 'owner' && e && (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST303'); }
-  // 店主モードで権限エラー(セッション切れ・店主以外のアカウント)になったとき
+  // オーナーモードで権限エラー(セッション切れ・オーナー以外のアカウント)になったとき
   function ownerExpired() {
     mode = null;
-    var after = function () { location.hash = '#/'; viewLogin('ログインの有効期限が切れたか、店主のアカウントではありません。もう一度ログインしてください。', 'owner'); };
+    var after = function () { location.hash = '#/'; viewLogin('ログインの有効期限が切れたか、オーナーのアカウントではありません。もう一度ログインしてください。', 'owner'); };
     loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
   }
 
@@ -147,7 +147,7 @@
   // ---- ヘッダー ----
   function header() {
     if (mode === 'owner') {
-      return '<div class="top withnav"><div class="brand">施工管理<small>店主モード</small></div>' +
+      return '<div class="top withnav"><div class="brand">施工管理<small>オーナーモード</small></div>' +
         '<div class="topnav"><a class="btn ghost small" href="home.html">ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
     }
     return '<div class="top"><div class="brand">施工管理<small>株式会社メディコム</small></div>' +
@@ -164,7 +164,7 @@
     function tab(k, label) {
       return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>';
     }
-    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('company', '請負会社') + tab('owner', '店主ログイン') + '</div>';
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('company', '請負会社') + tab('owner', 'オーナーログイン') + '</div>';
   }
   function bindLoginTabs() {
     Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
@@ -212,11 +212,11 @@
     var first = document.getElementById('lid'); if (first) first.focus();
   }
 
-  // ---- 店主ログイン(admin.html・home.html と同じ店主アカウント) ----
+  // ---- オーナーログイン(admin.html・home.html と同じオーナーアカウント) ----
   function viewOwnerLogin(msg) {
     app.innerHTML = header() + loginTabs('owner') +
       '<div class="card">' +
-      '<h1>店主ログイン</h1><p class="sub">施工管理の管理画面と同じ、店主のアカウント(メールアドレス・パスワード)でログインします。</p>' +
+      '<h1>オーナーログイン</h1><p class="sub">施工管理の管理画面と同じ、オーナーのアカウント(メールアドレス・パスワード)でログインします。</p>' +
       (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
       '<form id="f" autocomplete="on" novalidate>' +
       '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>' +
@@ -236,7 +236,7 @@
           return checkOwner().then(function (ok) {
             if (ok) { mode = 'owner'; route(); return; }
             return c.auth.signOut().then(function () {
-              viewOwnerLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。');
+              viewOwnerLogin('このアカウントには権限がありません。オーナーのアカウントでログインしてください。');
             });
           });
         });
@@ -245,13 +245,13 @@
     var first = document.getElementById('em'); if (first) first.focus();
   }
 
-  // ---- データの読み込み(請負会社と店主で呼ぶ関数だけが違う) ----
-  var ownerProjects = null; // 店主: kj_admin_projects の最新(詳細画面の現場名・住所に使う)
+  // ---- データの読み込み(請負会社とオーナーで呼ぶ関数だけが違う) ----
+  var ownerProjects = null; // オーナー: kj_admin_projects の最新(詳細画面の現場名・住所に使う)
   function listProjects() {
     if (mode !== 'owner') return rpc('kj_my_projects', { p_token: token });
     return ownerRpc('kj_admin_projects').then(function (list) { ownerProjects = list || []; return ownerProjects; });
   }
-  // 店主: kj_admin_project_photos({requirements, photos}) を請負会社の kj_project_detail と同じ形にする
+  // オーナー: kj_admin_project_photos({requirements, photos}) を請負会社の kj_project_detail と同じ形にする
   function projectDetail(id) {
     if (mode !== 'owner') return rpc('kj_project_detail', { p_token: token, p_project_id: id });
     var findP = function () { return (ownerProjects || []).filter(function (x) { return x.id === id; })[0]; };
@@ -276,7 +276,7 @@
         body: JSON.stringify({ token: token, paths: paths })
       }).then(function (r) { return r.json(); }).then(function (res) { return (res && res.urls) || {}; });
     }
-    // 店主: 既存の店主 SELECT ポリシーで署名付きURL(10分)を発行
+    // オーナー: 既存のオーナー SELECT ポリシーで署名付きURL(10分)を発行
     return loadSb().then(function (c) { return c.storage.from('kouji-photos').createSignedUrls(paths, 600); }).then(function (s) {
       var urls = {}; (s.data || []).forEach(function (x) { if (x.signedUrl) urls[x.path] = x.signedUrl; });
       return urls;
@@ -362,7 +362,7 @@
       inp.addEventListener('change', function () {
         var files = Array.prototype.slice.call(inp.files || []);
         inp.value = '';
-        // 請負会社は従来どおり数値で送る。店主は 006 の関数が text で受けるので文字列のまま
+        // 請負会社は従来どおり数値で送る。オーナーは 006 の関数が text で受けるので文字列のまま
         var rid = inp.getAttribute('data-file');
         if (files.length) sendFiles(d.id, mode === 'owner' ? rid : Number(rid), files);
       });
@@ -438,7 +438,7 @@
         });
       });
   }
-  // 店主: Edge Function を使わず、店主の JWT で Storage へ直接送る(migrations/006)
+  // オーナー: Edge Function を使わず、オーナーの JWT で Storage へ直接送る(migrations/006)
   //   保存先を決める → kouji-photos へアップロード(上書きしない) → kouji.photos に登録
   function ownerUpload(projectId, reqId, blob) {
     var rid = Number(reqId);
@@ -514,7 +514,7 @@
   });
   window.addEventListener('beforeunload', function (e) { if (busy) { e.preventDefault(); e.returnValue = ''; } });
 
-  // 起動: 店主のセッションがあれば店主モード。なければ従来どおり(請負会社のログイン or ログイン画面)
+  // 起動: オーナーのセッションがあればオーナーモード。なければ従来どおり(請負会社のログイン or ログイン画面)
   function boot() {
     if (!hasOwnerSessionHint()) { route(); return; }
     app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';

@@ -56,7 +56,7 @@ begin
       client_name, client_kana, client_phone, client_email, postal_code,
       address, quantity, unit_price_man, contract_date, desired_period, note,
       power_company, power_plan, usage_kwh, bill_amount, bill_paths)
-  values (null, '森（店主）', auth.uid(),
+  values (null, '森（オーナー）', auth.uid(),
       c->>'client_name', c->>'client_kana', c->>'client_phone', c->>'client_email', c->>'postal_code',
       c->>'address', (c->>'quantity')::int, (c->>'unit_price_man')::numeric, nullif(c->>'contract_date','')::date, c->>'desired_period',
       c->>'note', c->>'power_company', c->>'power_plan', (c->>'usage_kwh')::numeric, (c->>'bill_amount')::numeric,

@@ -22,8 +22,8 @@
   'use strict';
   // 代理店用の商談登録ページ。ログインは代理店ごとのID・パスワード(管理画面の代理店タブで発行)。
   // データは kj_agency_* 関数だけを通る(自分の代理店の商談だけ。他の登録者の情報は返ってこない)
-  // 店主モード: admin.html・home.html と同じ店主アカウント(Supabase Auth)でログインし、kj_admin_* 関数で
-  // 全商談の一覧・店主としての登録・進展メモ・成約/失注を扱う(agents/portal.html の店主モードと同じ方式)
+  // オーナーモード: admin.html・home.html と同じオーナーアカウント(Supabase Auth)でログインし、kj_admin_* 関数で
+  // 全商談の一覧・オーナーとしての登録・進展メモ・成約/失注を扱う(agents/portal.html のオーナーモードと同じ方式)
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
   var app = document.getElementById('app');
   var dlg = document.getElementById('dlg');
@@ -35,13 +35,13 @@
   var token = store.get('agc_token');
   var agencyName = store.get('agc_name') || '';
   var leads = [], filter = '商談中';
-  // 'agency' = 代理店(ID・パスワード方式) / 'owner' = 店主(admin.html・home.html と同じ Supabase Auth)
+  // 'agency' = 代理店(ID・パスワード方式) / 'owner' = オーナー(admin.html・home.html と同じ Supabase Auth)
   var mode = null;
   var loginKind = store.get('agc_login_kind') === 'owner' ? 'owner' : 'agency';
   function T(agencyText, ownerText) { return mode === 'owner' ? ownerText : agencyText; }
 
-  // ---- 店主モード用の Supabase クライアント ----
-  // 代理店の画面を重くしないよう、店主ログインを使うときだけ読み込む
+  // ---- オーナーモード用の Supabase クライアント ----
+  // 代理店の画面を重くしないよう、オーナーログインを使うときだけ読み込む
   var sb = null, sbLoading = null;
   function loadSb() {
     if (sb) return Promise.resolve(sb);
@@ -60,7 +60,7 @@
     }
     return sbLoading;
   }
-  // 同じドメインで店主がログイン済みなら、Supabase のセッションが localStorage に残っている
+  // 同じドメインでオーナーがログイン済みなら、Supabase のセッションが localStorage に残っている
   function hasOwnerSessionHint() {
     try {
       for (var i = 0; i < localStorage.length; i++) { if (/^sb-.+-auth-token$/.test(localStorage.key(i) || '')) return true; }
@@ -121,10 +121,10 @@
     });
   }
   function clearSession() { token = null; store.del('agc_token'); store.del('agc_name'); }
-  // 店主モードで権限エラー(セッション切れ・店主以外のアカウント)になったとき
+  // オーナーモードで権限エラー(セッション切れ・オーナー以外のアカウント)になったとき
   function ownerExpired() {
     mode = null; closeDialog();
-    var after = function () { viewLogin('ログインの有効期限が切れたか、店主のアカウントではありません。もう一度ログインしてください。', 'owner'); };
+    var after = function () { viewLogin('ログインの有効期限が切れたか、オーナーのアカウントではありません。もう一度ログインしてください。', 'owner'); };
     loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
   }
   function onError(e, fallback) {
@@ -144,7 +144,7 @@
 
   function header() {
     if (mode === 'owner') {
-      return '<div class="top withnav"><div class="brand">商談登録<small>店主モード</small></div>' +
+      return '<div class="top withnav"><div class="brand">商談登録<small>オーナーモード</small></div>' +
         '<div class="topnav"><a class="btn ghost small" href="home.html">ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
     }
     return '<div class="top"><div class="brand">商談登録<small>代理店</small></div>' +
@@ -165,15 +165,15 @@
     if (b) b.addEventListener('click', logout);
   }
 
-  // ---- データの読み書き(代理店と店主で呼ぶ関数だけが違う) ----
-  // 店主の一覧(kj_admin_leads)は形が違うので、代理店と同じ形(check_label・price_consult・events[].by)にそろえる
+  // ---- データの読み書き(代理店とオーナーで呼ぶ関数だけが違う) ----
+  // オーナーの一覧(kj_admin_leads)は形が違うので、代理店と同じ形(check_label・price_consult・events[].by)にそろえる
   function fromAdmin(l) {
     var x = {}; Object.keys(l).forEach(function (k) { x[k] = l[k]; });
     x.check_label = l.dup_status === '確認中' ? '確認中' : (l.dup_status === '重複' ? '優先権なし' : null);
     x.price_consult = l.channel === '代理店' && Number(l.unit_price_man) <= 180;
     x.events = (l.events || []).map(function (e) {
       return { kind: e.kind, note: e.note, created_at: e.created_at, priority_after: e.priority_after,
-        by: e.actor === '代理店' ? '代理店' : (e.actor === '店主' ? '店主' : '') };
+        by: e.actor === '代理店' ? '代理店' : (e.actor === '店主' ? 'オーナー' : '') };
     });
     return x;
   }
@@ -204,7 +204,7 @@
     function tab(k, label) {
       return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>';
     }
-    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agency', '代理店') + tab('owner', '店主ログイン') + '</div>';
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agency', '代理店') + tab('owner', 'オーナーログイン') + '</div>';
   }
   function bindLoginTabs() {
     Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
@@ -250,11 +250,11 @@
     var first = document.getElementById('lid'); if (first) first.focus();
   }
 
-  // ---- 店主ログイン(admin.html・home.html と同じ店主アカウント) ----
+  // ---- オーナーログイン(admin.html・home.html と同じオーナーアカウント) ----
   function viewOwnerLogin(msg) {
     app.innerHTML = header() + loginTabs('owner') +
       '<div class="card">' +
-      '<h1>店主ログイン</h1><p class="sub">施工管理の管理画面と同じ、店主のアカウント(メールアドレス・パスワード)でログインします。</p>' +
+      '<h1>オーナーログイン</h1><p class="sub">施工管理の管理画面と同じ、オーナーのアカウント(メールアドレス・パスワード)でログインします。</p>' +
       (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
       '<form id="f" autocomplete="on" novalidate>' +
       '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>' +
@@ -274,7 +274,7 @@
           return checkOwner().then(function (ok) {
             if (ok) { mode = 'owner'; filter = '商談中'; viewMain(); return; }
             return c.auth.signOut().then(function () {
-              viewOwnerLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。');
+              viewOwnerLogin('このアカウントには権限がありません。オーナーのアカウントでログインしてください。');
             });
           });
         });
@@ -302,7 +302,7 @@
     app.innerHTML = header() +
       '<h1>商談を登録する</h1>' +
       T('<p class="sub">お客様との商談が始まったら登録してください。登録した日から<b>60日間</b>、この商談の優先権があります。進展を記録すると、その日から60日に延びます。</p>',
-        '<p class="sub">店主が受けた商談を「店主」チャネルで登録します。優先権(60日)と重複チェックの決まりは代理店と同じです。代理店・営業パートナーの代理登録、重複の判断、価格の承認は<a href="admin.html#leads">管理画面の商談タブ</a>で行ってください。</p>') +
+        '<p class="sub">オーナーが受けた商談を「オーナー」チャネルで登録します。優先権(60日)と重複チェックの決まりは代理店と同じです。代理店・営業パートナーの代理登録、重複の判断、価格の承認は<a href="admin.html#leads">管理画面の商談タブ</a>で行ってください。</p>') +
       (okHtml || '') +
       '<div class="card">' + formHtml() + '</div>' +
       '<h2 style="margin-top:28px">' + T('登録した商談', 'すべての商談') + '</h2>' +
@@ -351,11 +351,11 @@
     var n = Number(l.days_left);
     return '<dt>優先権</dt><dd>' + dt(l.priority_until) + 'まで<br><span class="chip ' + (n <= 7 ? 'warn' : 'ok') + '">' + (n <= 0 ? '今日まで' : 'あと' + n + '日') + '</span></dd>';
   }
-  // 店主モードだけ: 登録者の表示と、電話・住所が一致する他の商談(重複の相手)
+  // オーナーモードだけ: 登録者の表示と、電話・住所が一致する他の商談(重複の相手)
   function regLabel(l) {
     if (l.channel === '代理店') return '代理店 ' + (l.agency_name || '');
     if (l.channel === '営業パートナー') return '営業パートナー ' + (l.sales_agent_name || '');
-    return '店主';
+    return 'オーナー';
   }
   function matchesHtml(l) {
     return (l.matches || []).map(function (m) {
@@ -483,7 +483,7 @@
     });
   }
 
-  // 起動: 店主のセッションがあれば店主モード。なければ従来どおり(代理店のログイン or ログイン画面)
+  // 起動: オーナーのセッションがあればオーナーモード。なければ従来どおり(代理店のログイン or ログイン画面)
   function startAgency() {
     if (token) { mode = 'agency'; viewMain(); } else { viewLogin(); }
   }

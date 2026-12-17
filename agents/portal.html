@@ -30,13 +30,13 @@
   };
   var token = store.get('ag_token');
   var agentName = store.get('ag_name') || '';
-  // 'agent' = 営業パートナー(ID・パスワード方式) / 'owner' = 店主(admin.html・home.html と同じ Supabase Auth)
+  // 'agent' = 営業パートナー(ID・パスワード方式) / 'owner' = オーナー(admin.html・home.html と同じ Supabase Auth)
   var mode = null;
   var loginKind = store.get('ag_login_kind') === 'owner' ? 'owner' : 'agent';
   function T(agentText, ownerText) { return mode === 'owner' ? ownerText : agentText; }
 
-  // ---- 店主モード用の Supabase クライアント ----
-  // 営業パートナーの画面を重くしないよう、店主ログインを使うときだけ読み込む
+  // ---- オーナーモード用の Supabase クライアント ----
+  // 営業パートナーの画面を重くしないよう、オーナーログインを使うときだけ読み込む
   var sb = null, sbLoading = null;
   function loadSb() {
     if (sb) return Promise.resolve(sb);
@@ -55,7 +55,7 @@
     }
     return sbLoading;
   }
-  // 同じドメインで店主がログイン済みなら、Supabase のセッションが localStorage に残っている
+  // 同じドメインでオーナーがログイン済みなら、Supabase のセッションが localStorage に残っている
   function hasOwnerSessionHint() {
     try {
       for (var i = 0; i < localStorage.length; i++) { if (/^sb-.+-auth-token$/.test(localStorage.key(i) || '')) return true; }
@@ -125,14 +125,14 @@
     toast('ログアウトしました');
     viewLogin(null, 'agent');
   }
-  // 店主モードで権限エラー(セッション切れ・店主以外のアカウント)になったとき
+  // オーナーモードで権限エラー(セッション切れ・オーナー以外のアカウント)になったとき
   function ownerExpired() {
     mode = null;
-    var after = function () { viewLogin('ログインの有効期限が切れたか、店主のアカウントではありません。もう一度ログインしてください。', 'owner'); };
+    var after = function () { viewLogin('ログインの有効期限が切れたか、オーナーのアカウントではありません。もう一度ログインしてください。', 'owner'); };
     loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
   }
 
-  // ---- データの読み書き(営業パートナーと店主で呼ぶ関数だけが違う) ----
+  // ---- データの読み書き(営業パートナーとオーナーで呼ぶ関数だけが違う) ----
   var api = {
     submit: function (p) {
       return mode === 'owner' ? ownerRpc('kj_admin_submit_deal', { p: p }) : rpc('kj_agent_submit', { p_token: token, p: p });
@@ -183,7 +183,7 @@
 
   function header() {
     if (mode === 'owner') {
-      return '<div class="top withnav"><div class="brand">案件登録<small>店主モード</small></div>' +
+      return '<div class="top withnav"><div class="brand">案件登録<small>オーナーモード</small></div>' +
         '<div class="topnav"><a class="btn ghost small" href="../home.html">ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
     }
     return '<div class="top"><div class="brand">案件登録<small>営業パートナー</small></div>' +
@@ -200,7 +200,7 @@
     function tab(k, label) {
       return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>';
     }
-    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agent', '営業パートナー') + tab('owner', '店主ログイン') + '</div>';
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agent', '営業パートナー') + tab('owner', 'オーナーログイン') + '</div>';
   }
   function bindLoginTabs() {
     Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
@@ -246,11 +246,11 @@
     var first = document.getElementById('lid'); if (first) first.focus();
   }
 
-  // ---- 店主ログイン(admin.html・home.html と同じ店主アカウント) ----
+  // ---- オーナーログイン(admin.html・home.html と同じオーナーアカウント) ----
   function viewOwnerLogin(msg) {
     app.innerHTML = header() + loginTabs('owner') +
       '<div class="card">' +
-      '<h1>店主ログイン</h1><p class="sub">施工管理の管理画面と同じ、店主のアカウント(メールアドレス・パスワード)でログインします。</p>' +
+      '<h1>オーナーログイン</h1><p class="sub">施工管理の管理画面と同じ、オーナーのアカウント(メールアドレス・パスワード)でログインします。</p>' +
       (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
       '<form id="f" autocomplete="on" novalidate>' +
       '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>' +
@@ -270,7 +270,7 @@
           return checkOwner().then(function (ok) {
             if (ok) { mode = 'owner'; viewMain(); return; }
             return c.auth.signOut().then(function () {
-              viewOwnerLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。');
+              viewOwnerLogin('このアカウントには権限がありません。オーナーのアカウントでログインしてください。');
             });
           });
         });
@@ -438,10 +438,10 @@
     app.innerHTML = header() +
       '<h1>案件を登録する</h1>' +
       T('<p class="sub">お客様と契約が決まった案件を登録してください。メディコムが内容を確認し、工事の手配に進みます。登録後も、下の一覧から内容を見たり、修正したりできます。</p>',
-        '<p class="sub">店主が受けた案件を、営業パートナーと同じ項目で登録します。登録すると<a href="../admin.html#submissions">管理画面の「営業登録」タブ</a>に「未確認」で出るので、そこで確定してください。登録後も、下の一覧から内容を見たり、修正したりできます。</p>') +
+        '<p class="sub">オーナーが受けた案件を、営業パートナーと同じ項目で登録します。登録すると<a href="../admin.html#submissions">管理画面の「営業登録」タブ</a>に「未確認」で出るので、そこで確定してください。登録後も、下の一覧から内容を見たり、修正したりできます。</p>') +
       (okMsg ? '<div class="notice ok" role="status">' + esc(okMsg) + '</div>' : '') +
       '<div class="card">' + formHtml({}, opt) + '</div>' +
-      '<h2 style="margin-top:28px">' + T('登録済みの案件', '店主が登録した案件') + '</h2>' +
+      '<h2 style="margin-top:28px">' + T('登録済みの案件', 'オーナーが登録した案件') + '</h2>' +
       '<div id="list"><p class="muted"><span class="spinner" aria-hidden="true"></span> 読み込み中…</p></div>';
     bindHeader(); bindFiles(state);
     document.getElementById('f').addEventListener('submit', function (ev) {
@@ -461,7 +461,7 @@
   function loadList() {
     api.list().then(function (list) {
       var el = document.getElementById('list'); if (!el) return;
-      if (!list || !list.length) { el.innerHTML = '<p class="muted">' + T('まだ登録した案件はありません。', 'まだ店主として登録した案件はありません。') + '</p>'; return; }
+      if (!list || !list.length) { el.innerHTML = '<p class="muted">' + T('まだ登録した案件はありません。', 'まだオーナーとして登録した案件はありません。') + '</p>'; return; }
       el.innerHTML = list.map(function (s) {
         return '<button type="button" class="proj" data-id="' + esc(s.id) + '" style="display:block;width:100%;text-align:left;cursor:pointer;font:inherit;color:inherit;background:#fff;border:1px solid #e5e0d0;border-radius:12px;padding:12px 14px;margin-bottom:10px">' +
           '<div class="row between"><div class="name" style="min-width:0;overflow-wrap:anywhere">' + esc(s.client_name) + '様</div>' + statusChip(s.status) + '</div>' +
@@ -520,7 +520,7 @@
       row('電気料金明細', (s.bill_paths || []).length ? (s.bill_paths.length + '件 添付済み') : '') + row('メモ', s.note) + '</dl></div>';
   }
 
-  // 起動: 店主のセッションがあれば店主モード。なければ従来どおり(営業パートナーのログイン or ログイン画面)
+  // 起動: オーナーのセッションがあればオーナーモード。なければ従来どおり(営業パートナーのログイン or ログイン画面)
   function startAgent() {
     if (token) { mode = 'agent'; viewMain(); } else { viewLogin(); }
   }

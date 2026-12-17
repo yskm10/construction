@@ -91,12 +91,12 @@
   }
   function appBase() { return CONFIG.PUBLIC_URL || new URL('./', location.href).href; }
 
-  // ---- ログイン(POSと同じSupabaseのアカウント。店主のみ) ----
+  // ---- ログイン(POSと同じSupabaseのアカウント。オーナーのみ) ----
   function viewLogin(msg) {
     app.innerHTML =
       '<div class="top"><div class="brand">施工管理 管理画面<small>株式会社メディコム</small></div></div>' +
       '<div class="card" style="max-width:440px;margin:0 auto"><h1>ログイン</h1>' +
-      '<p class="sub">店主のアカウント(POSと同じメールアドレス・パスワード)でログインします。</p>' +
+      '<p class="sub">オーナーのアカウント(POSと同じメールアドレス・パスワード)でログインします。</p>' +
       (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
       '<form id="f" novalidate>' +
       '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" required></label>' +
@@ -146,7 +146,7 @@
       app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
       loadAll().then(render).catch(function (e) {
         if (e.code === '42501') {
-          sb.auth.signOut().then(function () { viewLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。'); });
+          sb.auth.signOut().then(function () { viewLogin('このアカウントには権限がありません。オーナーのアカウントでログインしてください。'); });
         } else {
           app.innerHTML = '<div class="notice bad">読み込めませんでした。</div><button class="btn" id="r" type="button">もう一度読み込む</button>';
           document.getElementById('r').addEventListener('click', boot);
@@ -184,7 +184,7 @@
     else if (state.tab === 'agencies') renderAgencies(); else if (state.tab === 'orders') renderOrders(); else renderCompanies();
   }
 
-  // ---- 営業マンが登録した案件(未確認 → 店主が確定) ----
+  // ---- 営業マンが登録した案件(未確認 → オーナーが確定) ----
   function pendingCount() { return (state.submissions || []).filter(function (x) { return x.status === '未確認'; }).length; }
   function manYen(v) { return Number(v).toLocaleString('ja-JP') + '万円'; }
   function renderSubmissions() {
@@ -243,7 +243,7 @@
       x.quantity * (function (p, reg) { var base = reg ? 40 : 37.5, rate = reg ? 0.6 : 0.58, d = p - 200; return d >= 0 ? base + d * rate : Math.max(0, base + d); })(Number(x.unit_price_man), x.invoice_registered);
     openDialog('<form id="cf" class="dlg" novalidate><h2>案件を確定する</h2>' +
       '<p class="small muted">' + esc(x.client_name) + '様 / ' + x.quantity + '台 × ' + manYen(x.unit_price_man) + ' / 営業: ' + esc(x.agent_label || x.agent_name || x.agent_name_snapshot || '') + '</p>' +
-      (comm !== null ? '<p class="small">営業マンへの歩合: <b>' + comm.toLocaleString('ja-JP') + '万円</b>(営業マン管理の成約記録に自動で追加されます)</p>' : '<p class="small muted">' + (x.owner_user_id ? '店主が登録した案件のため' : '営業マンが削除済みのため') + '、成約記録(歩合)は作られません。</p>') +
+      (comm !== null ? '<p class="small">営業マンへの歩合: <b>' + comm.toLocaleString('ja-JP') + '万円</b>(営業マン管理の成約記録に自動で追加されます)</p>' : '<p class="small muted">' + (x.owner_user_id ? 'オーナーが登録した案件のため' : '営業マンが削除済みのため') + '、成約記録(歩合)は作られません。</p>') +
       '<label class="field"><span>現場名</span><input type="text" name="name" value="' + esc(x.client_name + '様 蓄電池設置' + (x.quantity > 1 ? ' ×' + x.quantity + '台' : '')) + '"></label>' +
       '<label class="field"><span>請負会社(後から案件タブで変更できます)</span><select name="company_id"><option value="">未設定</option>' +
       companies.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('') + '</select></label>' +
@@ -488,7 +488,7 @@
   function today() { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
   function days(n) { return n == null ? '' : (Number(n) <= 0 ? '今日' : n + '日'); }
   function errMsg(e, fb) {
-    if (e && e.code === '42501') return '権限がありません(店主のアカウントでログインしてください)';
+    if (e && e.code === '42501') return '権限がありません(オーナーのアカウントでログインしてください)';
     return e && e.code === 'P0001' && e.message && e.message !== 'DUP_PHONE' ? e.message : fb;
   }
   function byId(list, id) { return list.filter(function (x) { return x.id === id; })[0]; }
@@ -1137,7 +1137,7 @@
 
   // =====================================================================
   // 商談(DB: migrations/005。kj_admin_* はすべてDB側で is_owner() を確認)
-  //   重複: 別の登録者の商談と電話か住所が一致 → 「確認中」。店主が「問題なし」か「重複(優先権なし)」を決める
+  //   重複: 別の登録者の商談と電話か住所が一致 → 「確認中」。オーナーが「問題なし」か「重複(優先権なし)」を決める
   //   価格: 代理店 180万円以下 → 相談の記録 / 営業パートナー 200万円未満 → 承認待ち(どちらも商談・発注は止めない)
   // =====================================================================
   var LEAD_STATUSES = ['商談中', '成約', '失注', '優先権切れ'];
@@ -1153,7 +1153,7 @@
     ['すべて', function () { return true; }]
   ];
   function leStatusCls(s) { return s === '成約' ? 'ok' : (s === '失注' || s === '優先権切れ' ? 'bad' : 'accent'); }
-  function regLabel(l) { return l.channel === '代理店' ? (l.agency_name || '代理店') : (l.channel === '営業パートナー' ? (l.sales_agent_name || '営業パートナー') : '店主'); }
+  function regLabel(l) { return l.channel === '代理店' ? (l.agency_name || '代理店') : (l.channel === '営業パートナー' ? (l.sales_agent_name || '営業パートナー') : 'オーナー'); }
   function manTxt(v) { return Number(v).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '万円'; }
   // 日時(UTC)を端末の日付で yyyy/mm/dd に(slice だと日本時間の0〜9時が前日になるため)
   function ymd(iso) { var d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) : '—'; }
@@ -1179,7 +1179,7 @@
     if (!l.dup_status) w.push(['ok', '重複チェック: 他の登録との一致はありません']);
     if (l.status === '失注') w.push(['bad', 'この商談は「失注」です']);
     if (l.status === '優先権切れ') w.push(['warn', 'この商談は優先権が切れています']);
-    if (l.channel !== '代理店') w.push(['warn', 'この商談は' + l.channel + 'チャネルの登録です']);
+    if (l.channel !== '代理店') w.push(['warn', 'この商談は' + (l.channel === '店主' ? 'オーナー' : l.channel) + 'チャネルの登録です']);
     else if (agencyId && l.agency_id !== agencyId) w.push(['warn', '商談の代理店(' + (l.agency_name || '') + ')と発注の代理店が違います']);
     return w.map(function (x) { return '<div class="notice ' + x[0] + '">' + esc(x[1]) + '</div>'; }).join('');
   }
@@ -1204,7 +1204,7 @@
       var hit = [m.match_phone ? '電話' : '', m.match_address ? '住所' : ''].filter(Boolean).join('・');
       return '<div class="match"><div class="row between" style="gap:4px 8px"><b>' + esc(m.lead_no) + ' ' + esc(m.registrant) + '</b>' +
         '<span><span class="chip ' + leStatusCls(m.status) + '">' + esc(m.status) + '</span> <span class="chip">' + (m.earlier ? '先着' : '後着') + '</span></span></div>' +
-        '<div class="small">' + esc(m.channel) + '・' + ymd(m.created_at) + ' 登録・一致: <b>' + esc(hit) + '</b>' +
+        '<div class="small">' + esc(m.channel === '店主' ? 'オーナー' : m.channel) + '・' + ymd(m.created_at) + ' 登録・一致: <b>' + esc(hit) + '</b>' +
         (m.has_priority ? '・優先権 ' + dt(m.priority_until) + 'まで' : '') + (m.dup_status === '重複' ? '・重複(優先権なし)' : '') + '</div>' +
         '<div class="small" style="overflow-wrap:anywhere">' + esc(m.client_name) + '様 / ' + esc(m.address) + ' / ' + esc(m.phone) + '</div></div>';
     }).join('');
@@ -1214,7 +1214,7 @@
     var orders = []; units.forEach(function (u) { if (orders.indexOf(u.order_no) < 0) orders.push(u.order_no); });
     var h = '<article class="card" data-leid="' + esc(l.id) + '">' +
       '<div class="hd"><div class="name">' + esc(l.client_name) + '様</div><span class="chip ' + leStatusCls(l.status) + '">' + esc(l.status) + '</span></div>' +
-      '<div class="small muted">No.' + esc(l.lead_no) + '・' + esc(l.channel) + (l.proxy_user_id ? '・店主が代理登録' : '') + '</div>' +
+      '<div class="small muted">No.' + esc(l.lead_no) + '・' + esc(l.channel === '店主' ? 'オーナー' : l.channel) + (l.proxy_user_id ? '・オーナーが代理登録' : '') + '</div>' +
       '<div class="small" style="overflow-wrap:anywhere;margin-top:4px">' + esc(l.address) + '<br>' + esc(l.phone) + '</div>' +
       '<dl class="dl"><dt>登録者</dt><dd>' + esc(regLabel(l)) + (l.agency_code ? ' <span class="small muted">' + esc(l.agency_code) + '</span>' : '') + '</dd>' +
       (l.rep_name ? '<dt>担当営業</dt><dd>' + esc(l.rep_name) + '</dd>' : '') +
@@ -1380,7 +1380,7 @@
     var ags = (state.agencies || []).filter(function (a) { return a.status === '有効'; });
     var sas = state.salesAgents || [];
     openDialog('<form id="lef" class="dlg ag" novalidate><h2>' + (isNew ? '商談を代理登録' : '商談を編集') + '</h2>' +
-      (isNew ? '<label class="field"><span>チャネル *</span><select name="channel">' + ['代理店', '営業パートナー', '店主'].map(function (c) { return '<option>' + c + '</option>'; }).join('') + '</select></label>' +
+      (isNew ? '<label class="field"><span>チャネル *</span><select name="channel">' + [['代理店','代理店'], ['営業パートナー','営業パートナー'], ['店主','オーナー']].map(function (c) { return '<option value="' + c[0] + '">' + c[1] + '</option>'; }).join('') + '</select></label>' +
         '<label class="field" id="f-ag"><span>代理店 *</span><select name="agency_id"><option value="">選んでください</option>' + ags.map(function (a) {
           return '<option value="' + esc(a.id) + '">' + esc(a.name) + (a.code ? '(' + esc(a.code) + ')' : '') + '</option>'; }).join('') + '</select></label>' +
         '<label class="field" id="f-sa"><span>営業パートナー *</span><select name="sales_agent_id"><option value="">選んでください</option>' + sas.map(function (a) {
