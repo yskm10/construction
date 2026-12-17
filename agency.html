@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#14213d">
+<title>代理店 商談登録 | 株式会社メディコム</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+</head>
+<body>
+<main id="app" class="wrap ag" aria-live="polite"></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+
+<script src="config.js"></script>
+<script>
+(function () {
+  'use strict';
+  // 代理店用の商談登録ページ。ログインは代理店ごとのID・パスワード(管理画面の代理店タブで発行)。
+  // データは kj_agency_* 関数だけを通る(自分の代理店の商談だけ。他の登録者の情報は返ってこない)
+  var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
+  var app = document.getElementById('app');
+  var dlg = document.getElementById('dlg');
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del: function (k) { try { localStorage.removeItem(k); } catch (e) {} }
+  };
+  var token = store.get('agc_token');
+  var agencyName = store.get('agc_name') || '';
+  var leads = [], filter = '商談中';
+  var FILTERS = [
+    ['商談中', function (l) { return l.status === '商談中'; }],
+    ['成約', function (l) { return l.status === '成約'; }],
+    ['失注・期限切れ', function (l) { return l.status === '失注' || l.status === '優先権切れ'; }],
+    ['すべて', function () { return true; }]
+  ];
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  var toastTimer;
+  function toast(msg, bad) {
+    var t = document.getElementById('toast');
+    t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; }, 4000);
+  }
+  // 日付(yyyy-mm-dd)はそのまま、日時(UTC)は端末の日付にして yyyy/mm/dd
+  function dt(d) {
+    if (!d) return '—';
+    var s = String(d);
+    if (s.length <= 10) return s.replace(/-/g, '/');
+    var x = new Date(s); if (isNaN(x)) return s.slice(0, 10).replace(/-/g, '/');
+    return x.getFullYear() + '/' + ('0' + (x.getMonth() + 1)).slice(-2) + '/' + ('0' + x.getDate()).slice(-2);
+  }
+  function man(v) { return Number(v).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '万円'; }
+
+  function rpc(fn, args) {
+    return fetch(API + '/rest/v1/rpc/' + fn, {
+      method: 'POST', cache: 'no-store',
+      headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args)
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (data) {
+        if (!r.ok) {
+          var e = new Error((data && data.message) || 'error');
+          e.code = data && data.code; e.status = r.status;
+          throw e;
+        }
+        return data;
+      });
+    });
+  }
+  function clearSession() { token = null; store.del('agc_token'); store.del('agc_name'); }
+  function onError(e, fallback) {
+    if (e && (e.code === '28000' || e.message === 'unauthorized')) {
+      clearSession(); closeDialog();
+      viewLogin('ログインの有効期限が切れました。もう一度ログインしてください。');
+      return;
+    }
+    if (e && (e.code === 'P0001' || e.code === 'P0002' || e.code === '54000') && e.message) { toast(e.message, true); return; }
+    toast(fallback || '通信に失敗しました。電波の良い場所でもう一度お試しください', true);
+  }
+  function openDialog(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
+  function closeDialog() { if (dlg.open) dlg.close(); }
+  dlg.addEventListener('click', function (e) { if (e.target === dlg) closeDialog(); });
+
+  function header() {
+    return '<div class="top"><div class="brand">商談登録<small>代理店</small></div>' +
+      (token ? '<div class="who">' + esc(agencyName) + '<br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') + '</div>';
+  }
+  function bindHeader() {
+    var b = document.getElementById('logout');
+    if (b) b.addEventListener('click', function () {
+      if (token) rpc('kj_agency_logout', { p_token: token }).catch(function () {});
+      clearSession(); toast('ログアウトしました'); viewLogin();
+    });
+  }
+
+  // ---- ログイン ----
+  function viewLogin(msg) {
+    app.innerHTML = header() +
+      '<div class="card"><h1>ログイン</h1><p class="sub">メディコムからお知らせしたIDとパスワードを入力してください。</p>' +
+      (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
+      '<form id="f" autocomplete="on" novalidate>' +
+      '<label class="field"><span>ID</span><input id="lid" name="username" type="text" lang="en" inputmode="email" style="ime-mode:disabled" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>' +
+      '<label class="field"><span>パスワード</span><input id="pw" name="password" type="password" autocomplete="current-password" required></label>' +
+      '<button class="btn primary block" id="go" type="submit">ログイン</button></form></div>';
+    document.getElementById('f').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var id = document.getElementById('lid').value.normalize('NFKC').replace(/\s/g, '');
+      var pw = document.getElementById('pw').value.normalize('NFKC');
+      if (!id || !pw) { viewLogin('IDとパスワードを入力してください'); return; }
+      var go = document.getElementById('go'); go.disabled = true; go.textContent = '確認中…';
+      rpc('kj_agency_login', { p_login_id: id, p_password: pw }).then(function (r) {
+        if (r && r.ok) {
+          token = r.token; agencyName = r.agency_name || '';
+          store.set('agc_token', token); store.set('agc_name', agencyName);
+          viewMain();
+        } else if (r && r.error === 'locked') {
+          viewLogin('入力の誤りが続いたため、一時的に使えません。15分ほどしてからもう一度お試しください。');
+        } else if (r && r.error === 'disabled') {
+          viewLogin('このIDは現在使えません。メディコムの担当にお問い合わせください。');
+        } else {
+          viewLogin('IDまたはパスワードが違います');
+        }
+      }).catch(function () { viewLogin('通信に失敗しました。電波の良い場所でもう一度お試しください'); });
+    });
+    var first = document.getElementById('lid'); if (first) first.focus();
+  }
+
+  // ---- 登録フォーム + 一覧 ----
+  function formHtml() {
+    return '<form id="lf" novalidate>' +
+      '<label class="field"><span>お客様名(会社名または氏名) *</span><input name="client_name" type="text" maxlength="100" autocomplete="off" required></label>' +
+      '<label class="field"><span>設置場所の住所(番地まで) *</span><input name="address" type="text" maxlength="200" autocomplete="off" required></label>' +
+      '<label class="field"><span>お客様の電話番号 *</span><input name="phone" type="text" inputmode="tel" maxlength="30" autocomplete="off" placeholder="例: 090-1234-5678" required></label>' +
+      '<div class="grid2">' +
+      '<label class="field"><span>1台あたりの販売価格(万円・税別) *</span><input name="unit_price_man" type="text" inputmode="decimal" maxlength="7" autocomplete="off" placeholder="例: 200" required></label>' +
+      '<label class="field"><span>台数 *</span><input name="quantity" type="number" inputmode="numeric" min="1" max="99" value="1" required></label></div>' +
+      '<div id="pricehint"></div>' +
+      '<label class="field"><span>メモ(任意)</span><textarea name="note" rows="2" maxlength="1000"></textarea></label>' +
+      '<button class="btn primary block" id="go" type="submit">この内容で登録する</button></form>';
+  }
+  function priceOf(v) { var s = String(v || '').normalize('NFKC').replace(/[,\s万円]/g, ''); return /^\d{1,4}(\.\d)?$/.test(s) ? Number(s) : null; }
+
+  function viewMain(okHtml) {
+    app.innerHTML = header() +
+      '<h1>商談を登録する</h1>' +
+      '<p class="sub">お客様との商談が始まったら登録してください。登録した日から<b>60日間</b>、この商談の優先権があります。進展を記録すると、その日から60日に延びます。</p>' +
+      (okHtml || '') +
+      '<div class="card">' + formHtml() + '</div>' +
+      '<h2 style="margin-top:28px">登録した商談</h2>' +
+      '<div id="list"><p class="muted"><span class="spinner" aria-hidden="true"></span> 読み込み中…</p></div>';
+    bindHeader();
+    var f = document.getElementById('lf');
+    var hint = function () {
+      var p = priceOf(f.elements.unit_price_man.value);
+      document.getElementById('pricehint').innerHTML = p != null && p > 0 && p <= 180
+        ? '<div class="notice warn">1台180万円以下の販売は、メディコムへの事前相談の対象です。登録はできます。担当営業にご相談ください。</div>' : '';
+    };
+    f.addEventListener('input', hint);
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var g = function (n) { return f.elements[n].value.normalize('NFKC').trim(); };
+      var d = { client_name: g('client_name'), address: g('address'), phone: g('phone'), unit_price_man: priceOf(g('unit_price_man')),
+        quantity: parseInt(g('quantity'), 10), note: f.elements.note.value.trim() };
+      if (!d.client_name) { toast('お客様名を入力してください', true); return; }
+      if (d.address.length < 5) { toast('住所を番地まで入力してください', true); return; }
+      var digits = d.phone.replace(/[^0-9]/g, '');
+      if (digits.length < 10 || digits.length > 11) { toast('電話番号は市外局番から10〜11桁で入力してください', true); return; }
+      if (d.unit_price_man == null || d.unit_price_man <= 0 || d.unit_price_man >= 2000) { toast('販売価格は1台あたりの万円で入力してください(例: 200)', true); return; }
+      if (!(d.quantity >= 1 && d.quantity <= 99)) { toast('台数は1〜99で入力してください', true); return; }
+      if (!confirm('「' + d.client_name + '」様 ' + d.quantity + '台 / 1台' + d.unit_price_man + '万円(税別) で登録します。よろしいですか?')) return;
+      var go = document.getElementById('go'); go.disabled = true; go.textContent = '送信中…';
+      d.unit_price_man = String(d.unit_price_man); d.quantity = String(d.quantity);
+      rpc('kj_agency_submit_lead', { p_token: token, p: d }).then(function (r) {
+        var msg = '<div class="notice ok" role="status">登録しました(商談No.' + esc(r.lead_no) + ')。優先権は今日から60日です。</div>' +
+          (r.checking ? '<div class="notice warn">この商談は「確認中」です。メディコムで登録内容を確認します。結果は一覧に表示されます。</div>' : '') +
+          (r.price_consult ? '<div class="notice warn">1台180万円以下のため、事前相談の対象として記録しました。担当営業にご相談ください。</div>' : '');
+        filter = '商談中';
+        viewMain(msg); window.scrollTo(0, 0);
+      }).catch(function (e) { go.disabled = false; go.textContent = 'この内容で登録する'; onError(e, '登録できませんでした。入力内容をご確認ください'); });
+    });
+    loadList();
+  }
+
+  function statusChip(s) {
+    var cls = s === '成約' ? 'ok' : (s === '失注' || s === '優先権切れ' ? 'bad' : 'accent');
+    return '<span class="chip ' + cls + '">' + esc(s) + '</span>';
+  }
+  function priorityHtml(l) {
+    if (l.status !== '商談中') return '';
+    if (l.check_label === '優先権なし') return '<dt>優先権</dt><dd><span class="chip bad">なし</span></dd>';
+    var n = Number(l.days_left);
+    return '<dt>優先権</dt><dd>' + dt(l.priority_until) + 'まで<br><span class="chip ' + (n <= 7 ? 'warn' : 'ok') + '">' + (n <= 0 ? '今日まで' : 'あと' + n + '日') + '</span></dd>';
+  }
+  function leadCard(l) {
+    var open = l.status === '商談中' || l.status === '優先権切れ';
+    var ev = l.events || [];
+    return '<article class="card" data-lid="' + esc(l.id) + '">' +
+      '<div class="hd"><div class="name">' + esc(l.client_name) + '様</div>' + statusChip(l.status) + '</div>' +
+      '<div class="small muted">No.' + esc(l.lead_no) + '・' + dt(l.created_at) + ' 登録</div>' +
+      '<div class="small" style="overflow-wrap:anywhere;margin-top:4px">' + esc(l.address) + '<br>' + esc(l.phone) + '</div>' +
+      '<dl class="dl"><dt>台数</dt><dd>' + l.quantity + '台</dd>' +
+      '<dt>販売価格(1台)</dt><dd class="money">' + man(l.unit_price_man) + '</dd>' +
+      priorityHtml(l) +
+      (l.extend_count ? '<dt>延長</dt><dd>' + l.extend_count + '回</dd>' : '') +
+      (l.closed_date ? '<dt>' + esc(l.status) + '日</dt><dd>' + dt(l.closed_date) + '</dd>' : '') + '</dl>' +
+      (l.check_label === '確認中' ? '<div class="notice warn"><span class="chip warn">確認中</span> メディコムで登録内容を確認しています。</div>' : '') +
+      (l.check_label === '優先権なし' ? '<div class="notice bad">メディコムの確認の結果、この商談には優先権がありません。詳しくは担当営業にお問い合わせください。</div>' : '') +
+      (l.price_consult && open ? '<div class="notice warn">1台180万円以下のため、事前相談の対象です。</div>' : '') +
+      (l.status === '優先権切れ' ? '<div class="notice bad">優先権の期限が切れました。成約・失注の報告はできます。</div>' : '') +
+      (open ? '<div class="acts">' +
+        (l.status === '商談中' ? '<button class="btn small primary" data-act="note" type="button">進展を記録</button>' : '') +
+        '<button class="btn small" data-act="won" type="button">成約を報告</button>' +
+        '<button class="btn small danger" data-act="lost" type="button">失注を報告</button></div>' :
+        '<div class="acts"><button class="btn small" data-act="note" type="button">メモを追加</button></div>') +
+      (ev.length ? '<details class="log"><summary>経緯(' + ev.length + '件)</summary><table class="hist"><tbody>' + ev.map(function (e) {
+        return '<tr><td style="white-space:nowrap">' + dt(e.created_at) + '</td><td class="memo"><b>' + esc(e.kind) + '</b>' + (e.by ? ' <span class="small muted">' + esc(e.by) + '</span>' : '') +
+          (e.priority_after && e.kind === '進展メモ' ? '<br><span class="small muted">優先権を ' + dt(e.priority_after) + ' まで延長</span>' : '') +
+          (e.note ? '<br>' + esc(e.note) : '') + '</td></tr>';
+      }).join('') + '</tbody></table></details>' : '') +
+      '</article>';
+  }
+  function drawList() {
+    var el = document.getElementById('list'); if (!el) return;
+    if (!leads.length) { el.innerHTML = '<p class="muted">まだ登録した商談はありません。</p>'; return; }
+    var f = FILTERS.filter(function (x) { return x[0] === filter; })[0] || FILTERS[0];
+    var list = leads.filter(f[1]);
+    el.innerHTML = '<div class="kpis" role="group" aria-label="商談の絞り込み">' + FILTERS.map(function (x) {
+      return '<button class="kpi" type="button" data-f="' + esc(x[0]) + '" aria-pressed="' + (x === f) + '"><span>' + esc(x[0]) + '</span><b>' + leads.filter(x[1]).length + '件</b></button>';
+    }).join('') + '</div>' +
+      (list.length ? '<div class="cards">' + list.map(leadCard).join('') + '</div>' : '<p class="muted">「' + esc(f[0]) + '」の商談はありません。</p>');
+    Array.prototype.forEach.call(el.querySelectorAll('button[data-f]'), function (b) {
+      b.addEventListener('click', function () { filter = b.getAttribute('data-f'); drawList(); });
+    });
+    Array.prototype.forEach.call(el.querySelectorAll('article[data-lid]'), function (a) {
+      var id = a.getAttribute('data-lid'), l = leads.filter(function (x) { return x.id === id; })[0];
+      var on = function (act, fn) { var b = a.querySelector('[data-act=' + act + ']'); if (b) b.addEventListener('click', fn); };
+      on('note', function () { noteDialog(l); });
+      on('won', function () { reportDialog(l, '成約'); });
+      on('lost', function () { reportDialog(l, '失注'); });
+    });
+  }
+  function loadList() {
+    return rpc('kj_agency_leads', { p_token: token }).then(function (r) {
+      leads = (r && r.leads) || [];
+      if (r && r.agency_name && r.agency_name !== agencyName) {
+        agencyName = r.agency_name; store.set('agc_name', agencyName);
+        var w = app.querySelector('.who'); if (w && w.firstChild) w.firstChild.textContent = agencyName;
+      }
+      drawList();
+    }).catch(function (e) {
+      onError(e, '一覧を読み込めませんでした');
+      var el = document.getElementById('list');
+      if (el) { el.innerHTML = '<p class="muted">読み込めませんでした。</p><button class="btn" id="rl" type="button">もう一度読み込む</button>';
+        document.getElementById('rl').addEventListener('click', loadList); }
+    });
+  }
+
+  function noteDialog(l) {
+    var ext = l.status === '商談中' && l.check_label !== '優先権なし';
+    openDialog('<form id="nf" class="dlg ag" novalidate><h2>' + (ext ? '進展を記録' : 'メモを追加') + '</h2>' +
+      '<p class="small muted">' + esc(l.client_name) + '様(No.' + esc(l.lead_no) + ')</p>' +
+      (ext ? '<p class="small">記録すると、優先権が<b>今日から60日</b>に延びます(今の期限: ' + dt(l.priority_until) + ')。</p>' : '') +
+      '<label class="field"><span>内容 *</span><textarea name="note" rows="4" maxlength="1000" placeholder="例: 2回目の訪問。見積を提出、来週返事"></textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">記録する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('nf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var note = ev.target.elements.note.value.trim();
+      if (!note) { toast('内容を入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      rpc('kj_agency_add_lead_note', { p_token: token, p_id: l.id, p_note: note }).then(function (r) {
+        closeDialog();
+        toast(r && r.extended ? '記録しました。優先権を ' + dt(r.priority_until) + ' まで延長しました' : '記録しました');
+        loadList();
+      }).catch(function (e) { s.disabled = false; onError(e, '記録できませんでした'); });
+    });
+  }
+  function reportDialog(l, result) {
+    openDialog('<form id="rf" class="dlg ag" novalidate><h2>' + esc(result) + 'を報告</h2>' +
+      '<p class="small muted">' + esc(l.client_name) + '様(No.' + esc(l.lead_no) + ')/ ' + l.quantity + '台</p>' +
+      '<p>' + (result === '成約' ? 'この商談を「成約」にします。発注はこれまでどおり担当営業にご連絡ください。' : 'この商談を「失注」にします。優先権はなくなります。') + '報告した後は変更できません(変更はメディコムにご連絡ください)。</p>' +
+      '<label class="field"><span>メモ(任意)</span><textarea name="note" rows="3" maxlength="1000"></textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn ' + (result === '成約' ? 'primary' : 'danger') + '" type="submit" id="s">' + esc(result) + 'にする</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('rf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var s = document.getElementById('s'); s.disabled = true;
+      rpc('kj_agency_report_lead', { p_token: token, p_id: l.id, p_result: result, p_note: ev.target.elements.note.value.trim() || null }).then(function () {
+        closeDialog(); toast(result + 'を報告しました'); filter = result === '成約' ? '成約' : '失注・期限切れ'; loadList();
+      }).catch(function (e) { s.disabled = false; onError(e, '報告できませんでした'); });
+    });
+  }
+
+  if (token) viewMain(); else viewLogin();
+})();
+</script>
+</body>
+</html>

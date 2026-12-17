@@ -7,6 +7,9 @@
 <meta name="theme-color" content="#14213d">
 <title>施工管理 管理画面 | 株式会社メディコム</title>
 <link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 </head>
 <body>
 <main id="app" class="wrap wide" aria-live="polite"></main>
@@ -24,8 +27,9 @@
   var STATUSES = ['施工前', '完工', '請求中', '完了'];
   function statusCls(s) { return s === '完了' ? 'ok' : (s === '完工' ? 'accent' : (s === '請求中' ? 'warn' : '')); }
   var state = { projects: [], companies: [], submissions: [], tab: 'projects', filter: '',
-    agencies: [], orders: [], reps: [], agErr: null, agFilter: '', orFilter: '要対応' };
-  var TABS = ['projects', 'submissions', 'companies', 'agencies', 'orders'];
+    agencies: [], orders: [], reps: [], agErr: null, agFilter: '', orFilter: '要対応',
+    leads: [], salesAgents: [], agLogins: null, leadErr: null, leFilter: '要対応', leQ: '' };
+  var TABS = ['projects', 'submissions', 'leads', 'companies', 'agencies', 'orders'];
   (function () { var h = location.hash.replace('#', ''); if (TABS.indexOf(h) >= 0) state.tab = h; })(); // home.html から admin.html#orders のように開ける
 
   function esc(s) {
@@ -120,8 +124,17 @@
       state.agencies = rs[0].data || []; state.orders = rs[1].data || []; state.reps = rs[2].data || [];
     }, function (e) { state.agErr = e || { message: 'error' }; });
   }
+  // 商談・代理店ログインのデータ(migrations/005)。失敗しても他のタブは使えるように state.leadErr に入れるだけ
+  function loadLeads() {
+    return Promise.all([sb.rpc('kj_admin_leads'), sb.rpc('kj_admin_lead_sales_agents'), sb.rpc('kj_admin_agency_logins')]).then(function (rs) {
+      var bad = rs[0].error || rs[1].error || rs[2].error;
+      if (bad) { state.leadErr = bad; state.agLogins = null; return; }
+      state.leadErr = null;
+      state.leads = rs[0].data || []; state.salesAgents = rs[1].data || []; state.agLogins = rs[2].data || [];
+    }, function (e) { state.leadErr = e || { message: 'error' }; state.agLogins = null; });
+  }
   function loadAll() {
-    return Promise.all([sb.rpc('kj_admin_projects'), sb.rpc('kj_admin_companies'), sb.rpc('kj_admin_submissions'), loadAgency()]).then(function (rs) {
+    return Promise.all([sb.rpc('kj_admin_projects'), sb.rpc('kj_admin_companies'), sb.rpc('kj_admin_submissions'), loadAgency(), loadLeads()]).then(function (rs) {
       var bad = rs[0].error || rs[1].error || rs[2].error;
       if (bad) { var e = new Error(bad.message); e.code = bad.code; throw e; }
       state.projects = rs[0].data || []; state.companies = rs[1].data || []; state.submissions = rs[2].data || [];
@@ -150,6 +163,7 @@
       '<div class="tabs" role="tablist">' +
       '<button class="tab" role="tab" id="t-projects" aria-selected="' + (state.tab === 'projects') + '" data-tab="projects">案件</button>' +
       '<button class="tab" role="tab" id="t-submissions" aria-selected="' + (state.tab === 'submissions') + '" data-tab="submissions">営業登録' + (pendingCount() ? '(' + pendingCount() + ')' : '') + '</button>' +
+      '<button class="tab" role="tab" id="t-leads" aria-selected="' + (state.tab === 'leads') + '" data-tab="leads">商談' + (leadTodoCount() ? '(' + leadTodoCount() + ')' : '') + '</button>' +
       '<button class="tab" role="tab" id="t-companies" aria-selected="' + (state.tab === 'companies') + '" data-tab="companies">請負会社のアカウント</button>' +
       '<button class="tab" role="tab" id="t-agencies" aria-selected="' + (state.tab === 'agencies') + '" data-tab="agencies">代理店' + (agReviewCount() ? '(' + agReviewCount() + ')' : '') + '</button>' +
       '<button class="tab" role="tab" id="t-orders" aria-selected="' + (state.tab === 'orders') + '" data-tab="orders">発注' + (orderTodoCount() ? '(' + orderTodoCount() + ')' : '') + '</button></div>' +
@@ -166,6 +180,7 @@
     var sel = app.querySelector('.tab[aria-selected=true]');
     if (sel && sel.scrollIntoView && state.tab !== 'projects') { try { sel.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
     if (state.tab === 'projects') renderProjects(); else if (state.tab === 'submissions') renderSubmissions();
+    else if (state.tab === 'leads') renderLeads();
     else if (state.tab === 'agencies') renderAgencies(); else if (state.tab === 'orders') renderOrders(); else renderCompanies();
   }
 
@@ -394,9 +409,11 @@
       a.querySelector('[data-act=toggle]').addEventListener('click', function () { toggleCompany(id); });
     });
   }
-  function credentials(name, loginId, pw, title) {
-    var url = appBase();
-    var text = '【施工管理 ログイン情報】\n' + name + ' 様\nURL: ' + url + '\nID: ' + loginId + '\nパスワード: ' + pw + '\n※パスワードは他の方に教えないでください。';
+  // opt = { url, heading }(省略時は請負会社用: 施工写真の入口)
+  function credentials(name, loginId, pw, title, opt) {
+    opt = opt || {};
+    var url = opt.url || appBase();
+    var text = '【' + (opt.heading || '施工管理') + ' ログイン情報】\n' + name + ' 様\nURL: ' + url + '\nID: ' + loginId + '\nパスワード: ' + pw + '\n※パスワードは他の方に教えないでください。';
     openDialog('<div class="dlg stack"><h2>' + esc(title) + '</h2>' +
       '<div class="notice warn">この画面を閉じると、パスワードは二度と表示できません。必ずコピーして、先方にお伝えください。</div>' +
       '<div><div class="small muted">ID</div><div class="secret">' + esc(loginId) + '</div></div>' +
@@ -476,7 +493,7 @@
   }
   function byId(list, id) { return list.filter(function (x) { return x.id === id; })[0]; }
   function each(sel, fn) { Array.prototype.forEach.call(app.querySelectorAll(sel), fn); }
-  function reloadAg() { return loadAgency().then(render); }
+  function reloadAg() { return Promise.all([loadAgency(), loadLeads()]).then(render); }
 
   function agReviewCount() { return (state.agencies || []).filter(function (a) { return a.status === '審査中'; }).length; }
   function apprPending(o) { return !!(o.approval && o.approval.status === '申請中'); }
@@ -554,7 +571,8 @@
         '<dt>最終発注日</dt><dd>' + dt(a.last_order_date) + '</dd>' +
         '<dt>先方担当</dt><dd>' + esc([a.contact_name, a.contact_phone].filter(Boolean).join(' ') || '—') + '</dd>' +
         '<dt>自社施工</dt><dd>' + (a.can_install === true ? 'できる' : (a.can_install === false ? 'できない' : '未確認')) + '</dd>' +
-        (a.sales_area ? '<dt>営業エリア</dt><dd>' + esc(a.sales_area) + '</dd>' : '') + '</dl>' +
+        (a.sales_area ? '<dt>営業エリア</dt><dd>' + esc(a.sales_area) + '</dd>' : '') +
+        (state.agLogins ? '<dt>商談登録のID</dt><dd>' + loginCell(a.id) + '</dd>' : '') + '</dl>' +
         (a.credit_over ? '<div class="notice bad">未入金残高が与信枠を超えています</div>' : '') +
         (a.current_price != null && a.current_price < FLOOR ? '<div class="notice warn">卸単価が100万円未満です。発注のたびに承認が必要です</div>' : '') +
         (a.note ? '<div class="small" style="overflow-wrap:anywhere">メモ: ' + esc(a.note) + '</div>' : '') +
@@ -562,7 +580,7 @@
         (a.status === '審査中' ? '<button class="btn small primary" data-act="ok" type="button">有効にする</button><button class="btn small danger" data-act="ng" type="button">却下</button>' : '') +
         (a.status === '有効' ? '<button class="btn small primary" data-act="order" type="button">発注を登録</button>' : '') +
         '<button class="btn small" data-act="price" type="button">卸単価</button>' +
-        '<button class="btn small" data-act="edit" type="button">編集</button></div></article>';
+        '<button class="btn small" data-act="edit" type="button">編集</button>' + loginButtons(a) + '</div></article>';
     });
     html += '</div></div>';
     document.getElementById('body').innerHTML = html;
@@ -576,7 +594,73 @@
       on('order', function () { newOrder(id); });
       on('ok', function () { setAgencyStatus(id, '有効'); });
       on('ng', function () { setAgencyStatus(id, '却下'); });
+      on('issue', function () { issueAgencyLogin(id); });
+      on('lreset', function () { resetAgencyLogin(id); });
+      on('ltoggle', function () { toggleAgencyLogin(id); });
     });
+  }
+
+  // ---- 代理店の商談登録ID(agency.html 用。1代理店1ID) ----
+  function loginOf(agencyId) { return (state.agLogins || []).filter(function (x) { return x.agency_id === agencyId; })[0]; }
+  function loginCell(agencyId) {
+    var l = loginOf(agencyId);
+    if (!l) return '<span class="muted">未発行</span>';
+    var locked = l.locked_until && new Date(l.locked_until) > new Date();
+    return esc(l.login_id) + (l.active ? '' : ' <span class="chip bad">無効</span>') + (locked ? ' <span class="chip warn">ロック中</span>' : '');
+  }
+  function loginButtons(a) {
+    if (!state.agLogins) return '';
+    var l = loginOf(a.id);
+    if (!l) return a.status === '有効' ? '<button class="btn small" data-act="issue" type="button">ID発行</button>' : '';
+    return '<button class="btn small" data-act="lreset" type="button">パスワード再発行</button>' +
+      '<button class="btn small' + (l.active ? ' danger' : '') + '" data-act="ltoggle" type="button">' + (l.active ? 'IDを無効にする' : 'IDを有効に戻す') + '</button>';
+  }
+  function agencyCredentials(a, loginId, pw, title) {
+    credentials(a.name, loginId, pw, title, { url: appBase() + 'agency.html', heading: 'メディコム 代理店 商談登録' });
+  }
+  function issueAgencyLogin(id) {
+    var a = byId(state.agencies, id); if (!a) return;
+    openDialog('<form id="lf" class="dlg ag" novalidate><h2>商談登録のIDを発行</h2>' +
+      '<p class="small muted">' + esc(a.name) + ' 用のIDです(1代理店に1つ)。代理店はこのIDで商談登録ページ(agency.html)に入り、自分の代理店の商談だけを見られます。</p>' +
+      '<label class="field"><span>ログインID *(英数字・3文字以上)</span><input type="text" name="login_id" data-ascii lang="en" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" style="ime-mode:disabled" value="' + esc((a.code || '').toLowerCase()) + '"></label>' +
+      '<p class="small muted">パスワードは、自動で推測されにくいものを作ります。</p>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">発行する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('lf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var lid = ev.target.elements.login_id.value.trim().toLowerCase();
+      if (!/^[a-z0-9._-]{3,40}$/.test(lid)) { toast('IDは英数字(. _ - 可)3〜40文字にしてください', true); return; }
+      var pw = genPassword(), s = document.getElementById('s'); s.disabled = true; s.textContent = '発行中…';
+      sb.rpc('kj_admin_agency_issue_login', { p_agency: id, p_login_id: lid, p_password: pw }).then(function (r) {
+        if (r.error) {
+          s.disabled = false; s.textContent = '発行する';
+          toast(r.error.code === '23505' ? 'そのIDはすでに使われています' : errMsg(r.error, '発行できませんでした'), true); return;
+        }
+        loadLeads().then(function () { render(); agencyCredentials(a, lid, pw, 'IDを発行しました'); });
+      });
+    });
+  }
+  function resetAgencyLogin(id) {
+    var a = byId(state.agencies, id), l = loginOf(id); if (!a || !l) return;
+    confirmDialog('パスワードを再発行', '<p>' + esc(a.name) + '(ID: ' + esc(l.login_id) + ')のパスワードを新しくします。今のパスワードは使えなくなり、ログイン中の端末もログアウトされます。ロック中なら解除されます。</p>',
+      '再発行する', 'primary', null, false, function (memo, btn) {
+        var pw = genPassword();
+        sb.rpc('kj_admin_agency_reset_password', { p_agency: id, p_password: pw }).then(function (r) {
+          if (r.error) { btn.disabled = false; toast(errMsg(r.error, '再発行できませんでした'), true); return; }
+          loadLeads().then(function () { render(); agencyCredentials(a, l.login_id, pw, 'パスワードを再発行しました'); });
+        });
+      });
+  }
+  function toggleAgencyLogin(id) {
+    var a = byId(state.agencies, id), l = loginOf(id); if (!a || !l) return;
+    var to = !l.active;
+    confirmDialog(to ? 'IDを有効に戻す' : 'IDを無効にする',
+      '<p>' + esc(a.name) + '(ID: ' + esc(l.login_id) + ')' + (to ? ' を有効に戻します。' : ' を無効にします。ログイン中の端末もすぐに使えなくなります。登録済みの商談は残ります。') + '</p>',
+      to ? '有効に戻す' : '無効にする', to ? 'primary' : 'danger', null, false, function (memo, btn) {
+        sb.rpc('kj_admin_agency_set_login_active', { p_agency: id, p_active: to }).then(function (r) {
+          done(r, to ? '有効に戻しました' : '無効にしました', '変更できませんでした', btn);
+        });
+      });
   }
   function agencyPayload(a) {
     var s = function (v) { return v == null ? '' : String(v); };
@@ -774,7 +858,7 @@
       (o.warranty_date ? '<dt>保証登録日</dt><dd>' + dt(o.warranty_date) + '</dd>' : '') +
       (o.canceled_date ? '<dt>キャンセル日</dt><dd>' + dt(o.canceled_date) + '</dd>' : '') +
       (o.refunded_date ? '<dt>返金</dt><dd class="money">' + yen(o.refund_amount) + '<br><span class="small muted">' + dt(o.refunded_date) + '</span></dd>' : '') +
-      '<dt>台ごとの情報</dt><dd>' + filled + ' / ' + units.length + '台 入力済</dd></dl>';
+      '<dt>台ごとの情報</dt><dd>' + filled + ' / ' + units.length + '台 入力済</dd>' + orderLeadsRow(o) + '</dl>';
     if (o.cancel_reason) h += '<div class="small" style="overflow-wrap:anywhere">キャンセル理由: ' + esc(o.cancel_reason) + '</div>';
     if (o.share_note) h += '<div class="small" style="overflow-wrap:anywhere">取り分メモ: ' + esc(o.share_note) + '</div>';
     if (o.note) h += '<div class="small" style="overflow-wrap:anywhere">メモ: ' + esc(o.note) + '</div>';
@@ -820,6 +904,8 @@
       '<label class="field"><span>卸単価(1台・税別・円)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="unit_price" value=""></label>' +
       '<p class="small muted" id="ophint" style="margin-top:-6px"></p>' +
       '<div id="oprev"></div>' +
+      (state.leadErr ? '' : '<label class="field"><span>商談(任意)</span><select name="lead_id">' + leadOptions('', agencyId) + '</select></label>' +
+        '<p class="small muted" style="margin-top:-6px">選ぶと、台ごとの情報に商談を紐付け、設置先(お客様名・住所・電話)が空なら商談の内容を入れます。</p><div id="olead"></div>') +
       '<label class="field"><span>メモ</span><textarea name="note" rows="2"></textarea></label>' +
       '<p class="small muted">台数は登録後に変えられません(変える場合はキャンセルして登録し直します)。</p>' +
       '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">登録する</button></div></form>');
@@ -834,8 +920,16 @@
         '<dt>取り分(目安)</dt><dd class="money">' + yen(price < FLOOR ? 0 : Math.max(0, q * (price - FLOOR))) + '</dd><dt>支払条件</dt><dd>' + esc(a.payment_terms) + '</dd></dl>' +
         (price < FLOOR ? '<div class="notice warn">卸単価が100万円未満のため承認申請が作られます。承認するまでメーカー発注に進めません。</div>' : '');
     };
-    ['change', 'input'].forEach(function (t) { f.addEventListener(t, upd); });
-    upd();
+    var lastAg = f.elements.agency_id.value;
+    var updLead = function () {
+      var sel = f.elements.lead_id; if (!sel) return;
+      if (f.elements.agency_id.value !== lastAg) { // 代理店を変えたら、選択肢をその代理店の商談が先に来るように作り直す
+        lastAg = f.elements.agency_id.value; var cur = sel.value; sel.innerHTML = leadOptions(cur, lastAg);
+      }
+      document.getElementById('olead').innerHTML = leadCheckHtml(byId(state.leads, sel.value), f.elements.agency_id.value);
+    };
+    ['change', 'input'].forEach(function (t) { f.addEventListener(t, upd); f.addEventListener(t, updLead); });
+    upd(); updLead();
     document.getElementById('c').addEventListener('click', closeDialog);
     f.addEventListener('submit', function (ev) {
       ev.preventDefault();
@@ -843,18 +937,30 @@
       if (!g('agency_id')) { toast('代理店を選んでください', true); return; }
       if (!(q >= 1 && q <= 999)) { toast('台数は1〜999で入力してください', true); return; }
       var s = document.getElementById('s'); s.disabled = true;
+      var leadId = f.elements.lead_id ? f.elements.lead_id.value : '';
       sb.rpc('kj_admin_save_agency_order', { p: { agency_id: g('agency_id'), quantity: q, unit_price: num(g('unit_price')), order_date: g('order_date'), note: g('note') } }).then(function (r) {
         if (r.error) { s.disabled = false; toast(errMsg(r.error, '登録できませんでした'), true); return; }
         var d = r.data || {}, warns = d.warnings || [];
-        state.tab = 'orders';
-        if (d.needs_approval || warns.length) {
-          openDialog('<div class="dlg ag"><h2>発注を登録しました(No.' + esc(d.order_no) + ')</h2>' +
-            (d.needs_approval ? '<div class="notice warn">卸単価が承認ライン未満のため、承認待ちになっています。</div>' : '') +
-            warns.map(function (w) { return '<div class="notice bad">' + esc(w) + '</div>'; }).join('') +
-            '<div class="actions"><button class="btn primary" id="c" type="button">閉じる</button></div></div>');
-          document.getElementById('c').addEventListener('click', closeDialog);
-          reloadAg();
-        } else { closeDialog(); toast('発注を登録しました(No.' + d.order_no + ')'); reloadAg(); }
+        // 商談を選んでいたら紐付け(発注の登録とは別の呼び出し。失敗しても発注は登録済み)
+        var link = leadId ? sb.rpc('kj_admin_link_order_lead', { p_order_id: d.id, p_lead_id: leadId }) : Promise.resolve(null);
+        return link.then(function (lr) {
+          var linkMsgs = [];
+          if (lr && lr.error) linkMsgs.push({ cls: 'bad', t: '商談を紐付けられませんでした(' + errMsg(lr.error, 'エラー') + ')。「台ごとの情報」で紐付けてください' });
+          else if (lr && lr.data) {
+            linkMsgs.push({ cls: 'ok', t: '商談 ' + lr.data.lead_no + ' を ' + lr.data.linked + '台に紐付けました' });
+            (lr.data.warnings || []).forEach(function (w) { linkMsgs.push({ cls: 'warn', t: w }); });
+          }
+          state.tab = 'orders';
+          if (d.needs_approval || warns.length || linkMsgs.length) {
+            openDialog('<div class="dlg ag"><h2>発注を登録しました(No.' + esc(d.order_no) + ')</h2>' +
+              (d.needs_approval ? '<div class="notice warn">卸単価が承認ライン未満のため、承認待ちになっています。</div>' : '') +
+              warns.map(function (w) { return '<div class="notice bad">' + esc(w) + '</div>'; }).join('') +
+              linkMsgs.map(function (m) { return '<div class="notice ' + m.cls + '">' + esc(m.t) + '</div>'; }).join('') +
+              '<div class="actions"><button class="btn primary" id="c" type="button">閉じる</button></div></div>');
+            document.getElementById('c').addEventListener('click', closeDialog);
+            reloadAg();
+          } else { closeDialog(); toast('発注を登録しました(No.' + d.order_no + ')'); reloadAg(); }
+        });
       });
     });
   }
@@ -965,7 +1071,8 @@
           .then(function (r) { done(r, result === '承認' ? '承認しました' : '却下しました', '処理できませんでした', btn); });
       });
   }
-  function unitsDialog(orderId, openUid) {
+  // msgs = 保存直後に開いている台に出す注意([{cls, t}])
+  function unitsDialog(orderId, openUid, msgs) {
     var o = byId(state.orders, orderId); if (!o) { closeDialog(); return; }
     var locked = o.status === 'キャンセル' || o.status === '返金';
     var projOpts = function (cur) {
@@ -979,7 +1086,9 @@
         var ok = u.serial_no && u.install_address && u.installed_date;
         return '<details class="unit"' + (u.id === openUid ? ' open' : '') + '><summary><b>' + u.seq + '台目</b><span class="chip ' + (ok ? 'ok' : 'warn') + '">' + (ok ? '入力済' : '未入力あり') + '</span>' +
           '<span class="who-at">' + esc(u.install_name || u.install_address || '設置先 未入力') + '</span></summary>' +
-          '<form data-uid="' + esc(u.id) + '" novalidate><fieldset style="border:0;padding:0;margin:0;min-width:0"' + (locked ? ' disabled' : '') + '>' +
+          '<form data-uid="' + esc(u.id) + '" data-lead="' + esc(u.lead_id || '') + '" novalidate><fieldset style="border:0;padding:0;margin:0;min-width:0"' + (locked ? ' disabled' : '') + '>' +
+          (u.id === openUid && msgs ? msgs.map(function (m) { return '<div class="notice ' + m.cls + '">' + esc(m.t) + '</div>'; }).join('') : '') +
+          (state.leadErr ? '' : '<label class="field"><span>商談</span><select name="lead_id">' + leadOptions(u.lead_id || '', o.agency_id) + '</select></label><div class="ulead"></div>') +
           '<label class="field"><span>製造番号</span><input type="text" name="serial_no" autocapitalize="characters" value="' + esc(u.serial_no || '') + '"></label>' +
           '<div class="grid2"><label class="field"><span>設置先(お客様名)</span><input type="text" name="install_name" value="' + esc(u.install_name || '') + '"></label>' +
           '<label class="field"><span>設置先の電話</span><input type="text" inputmode="tel" name="install_phone" value="' + esc(u.install_phone || '') + '"></label></div>' +
@@ -994,6 +1103,10 @@
       '<div class="actions"><button class="btn" id="c" type="button">閉じる</button></div></div>');
     document.getElementById('c').addEventListener('click', closeDialog);
     Array.prototype.forEach.call(dlg.querySelectorAll('form[data-uid]'), function (f) {
+      var ls = f.elements.lead_id, box = f.querySelector('.ulead');
+      var showLead = function () { if (ls && box) box.innerHTML = leadCheckHtml(byId(state.leads, ls.value), o.agency_id); };
+      if (ls) ls.addEventListener('change', showLead);
+      showLead();
       f.addEventListener('submit', function (ev) {
         ev.preventDefault();
         var uid = f.getAttribute('data-uid'), g = function (n) { return f.elements[n].value.trim(); };
@@ -1002,8 +1115,328 @@
           install_phone: g('install_phone'), construction_type: g('construction_type'), installed_date: g('installed_date'), project_id: g('project_id'), note: g('note') } })
           .then(function (r) {
             if (r.error) { b.disabled = false; toast(errMsg(r.error, '保存できませんでした'), true); return; }
-            toast('保存しました'); loadAgency().then(function () { render(); unitsDialog(orderId, uid); });
+            // 商談を変えたときだけ紐付けを更新(設置先が空なら商談の内容が入る)
+            var newLead = ls ? ls.value : f.getAttribute('data-lead');
+            if (newLead === f.getAttribute('data-lead')) return null;
+            return sb.rpc('kj_admin_set_order_unit_lead', { p_unit_id: uid, p_lead_id: newLead || null });
+          })
+          .then(function (lr) {
+            if (lr === undefined) return; // 上で保存に失敗した
+            var msgs = [];
+            if (lr && lr.error) msgs.push({ cls: 'bad', t: '台の情報は保存しましたが、商談を紐付けられませんでした(' + errMsg(lr.error, 'エラー') + ')' });
+            else if (lr && lr.data) {
+              msgs.push({ cls: 'ok', t: lr.data.lead_no ? '商談 ' + lr.data.lead_no + ' を紐付けました' : '商談の紐付けを外しました' });
+              (lr.data.warnings || []).forEach(function (w) { msgs.push({ cls: 'warn', t: w }); });
+            }
+            toast('保存しました');
+            Promise.all([loadAgency(), loadLeads()]).then(function () { render(); unitsDialog(orderId, uid, msgs.length ? msgs : null); });
           });
+      });
+    });
+  }
+
+  // =====================================================================
+  // 商談(DB: migrations/005。kj_admin_* はすべてDB側で is_owner() を確認)
+  //   重複: 別の登録者の商談と電話か住所が一致 → 「確認中」。店主が「問題なし」か「重複(優先権なし)」を決める
+  //   価格: 代理店 180万円以下 → 相談の記録 / 営業パートナー 200万円未満 → 承認待ち(どちらも商談・発注は止めない)
+  // =====================================================================
+  var LEAD_STATUSES = ['商談中', '成約', '失注', '優先権切れ'];
+  function leadDupPending(l) { return l.dup_status === '確認中' && (l.status === '商談中' || l.status === '成約'); }
+  function leadApprPending(l) { return !!(l.approval && l.approval.status === '申請中'); }
+  function leadExpiring(l) { return l.status === '商談中' && l.days_left != null && Number(l.days_left) <= 7; }
+  function leadTodoCount() { return state.leadErr ? 0 : (state.leads || []).filter(function (l) { return leadDupPending(l) || leadApprPending(l); }).length; }
+  var LE_FILTERS = [
+    ['要対応', function (l) { return leadDupPending(l) || leadApprPending(l); }],
+    ['重複の確認', leadDupPending], ['価格の承認', leadApprPending], ['切れ間近(7日)', leadExpiring],
+    ['商談中', function (l) { return l.status === '商談中'; }], ['成約', function (l) { return l.status === '成約'; }],
+    ['失注・期限切れ', function (l) { return l.status === '失注' || l.status === '優先権切れ'; }],
+    ['すべて', function () { return true; }]
+  ];
+  function leStatusCls(s) { return s === '成約' ? 'ok' : (s === '失注' || s === '優先権切れ' ? 'bad' : 'accent'); }
+  function regLabel(l) { return l.channel === '代理店' ? (l.agency_name || '代理店') : (l.channel === '営業パートナー' ? (l.sales_agent_name || '営業パートナー') : '店主'); }
+  function manTxt(v) { return Number(v).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '万円'; }
+  // 日時(UTC)を端末の日付で yyyy/mm/dd に(slice だと日本時間の0〜9時が前日になるため)
+  function ymd(iso) { var d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()) : '—'; }
+  function leadLabel(l) { return l.lead_no + ' ' + l.client_name + '様(' + l.status + '・' + l.quantity + '台)' + (leadDupPending(l) ? ' ※重複確認中' : ''); }
+
+  // 発注・台ごとの情報で使う商談の選択肢(その代理店の商談を先に。失注は出さない。今選んでいるものは必ず出す)
+  function leadOptions(cur, agencyId) {
+    var all = (state.leads || []).filter(function (l) { return l.status !== '失注' || l.id === cur; });
+    var mine = all.filter(function (l) { return agencyId && l.agency_id === agencyId; });
+    var other = all.filter(function (l) { return !(agencyId && l.agency_id === agencyId); });
+    var opt = function (l) { return '<option value="' + esc(l.id) + '"' + (l.id === cur ? ' selected' : '') + '>' + esc(leadLabel(l)) + '</option>'; };
+    return '<option value="">紐付けない</option>' +
+      (mine.length ? '<optgroup label="この代理店の商談">' + mine.map(opt).join('') + '</optgroup>' : '') +
+      (other.length ? '<optgroup label="' + (mine.length ? 'その他の商談' : '商談') + '">' + other.map(opt).join('') + '</optgroup>' : '');
+  }
+  // 選んだ商談の重複チェック結果(DBの kouji.lead_link_warnings と同じ考え方。保存時はDBの結果を表示する)
+  function leadCheckHtml(l, agencyId) {
+    if (!l) return '';
+    var w = [];
+    if (l.dup_status === '確認中') w.push(['warn', '重複の確認中です。電話か住所が一致する他の登録が ' + (l.matches || []).length + '件あります(商談タブで確認)']);
+    if (l.dup_status === '重複') w.push(['bad', 'この商談は「重複(優先権なし)」と判断済みです']);
+    if (l.dup_status === '問題なし') w.push(['ok', '重複チェック: 確認済み(問題なし)']);
+    if (!l.dup_status) w.push(['ok', '重複チェック: 他の登録との一致はありません']);
+    if (l.status === '失注') w.push(['bad', 'この商談は「失注」です']);
+    if (l.status === '優先権切れ') w.push(['warn', 'この商談は優先権が切れています']);
+    if (l.channel !== '代理店') w.push(['warn', 'この商談は' + l.channel + 'チャネルの登録です']);
+    else if (agencyId && l.agency_id !== agencyId) w.push(['warn', '商談の代理店(' + (l.agency_name || '') + ')と発注の代理店が違います']);
+    return w.map(function (x) { return '<div class="notice ' + x[0] + '">' + esc(x[1]) + '</div>'; }).join('');
+  }
+  function orderLeadsRow(o) {
+    var ids = [];
+    (o.units || []).forEach(function (u) { if (u.lead_id && ids.indexOf(u.lead_id) < 0) ids.push(u.lead_id); });
+    if (!ids.length) return '';
+    return '<dt>商談</dt><dd>' + ids.map(function (id) {
+      var l = byId(state.leads || [], id);
+      return l ? esc(l.lead_no + ' ' + l.client_name + '様') + (leadDupPending(l) ? ' <span class="chip warn">重複確認中</span>' : '') : '紐付けあり';
+    }).join('<br>') + '</dd>';
+  }
+
+  function showLeadErr() {
+    var e = state.leadErr || {};
+    document.getElementById('body').innerHTML = '<div class="ag"><div class="notice bad">商談のデータを読み込めませんでした。データベースの準備(migrations/005 の実行)がまだの可能性があります。' +
+      (e.message ? '<br><span class="small">(' + esc(e.message) + ')</span>' : '') + '</div><button class="btn" id="leretry" type="button">もう一度読み込む</button></div>';
+    document.getElementById('leretry').addEventListener('click', function () { this.disabled = true; loadLeads().then(render); });
+  }
+  function leadMatchesHtml(l) {
+    return (l.matches || []).map(function (m) {
+      var hit = [m.match_phone ? '電話' : '', m.match_address ? '住所' : ''].filter(Boolean).join('・');
+      return '<div class="match"><div class="row between" style="gap:4px 8px"><b>' + esc(m.lead_no) + ' ' + esc(m.registrant) + '</b>' +
+        '<span><span class="chip ' + leStatusCls(m.status) + '">' + esc(m.status) + '</span> <span class="chip">' + (m.earlier ? '先着' : '後着') + '</span></span></div>' +
+        '<div class="small">' + esc(m.channel) + '・' + ymd(m.created_at) + ' 登録・一致: <b>' + esc(hit) + '</b>' +
+        (m.has_priority ? '・優先権 ' + dt(m.priority_until) + 'まで' : '') + (m.dup_status === '重複' ? '・重複(優先権なし)' : '') + '</div>' +
+        '<div class="small" style="overflow-wrap:anywhere">' + esc(m.client_name) + '様 / ' + esc(m.address) + ' / ' + esc(m.phone) + '</div></div>';
+    }).join('');
+  }
+  function leadCard(l) {
+    var ap = l.approval, ev = l.events || [], units = l.order_units || [];
+    var orders = []; units.forEach(function (u) { if (orders.indexOf(u.order_no) < 0) orders.push(u.order_no); });
+    var h = '<article class="card" data-leid="' + esc(l.id) + '">' +
+      '<div class="hd"><div class="name">' + esc(l.client_name) + '様</div><span class="chip ' + leStatusCls(l.status) + '">' + esc(l.status) + '</span></div>' +
+      '<div class="small muted">No.' + esc(l.lead_no) + '・' + esc(l.channel) + (l.proxy_user_id ? '・店主が代理登録' : '') + '</div>' +
+      '<div class="small" style="overflow-wrap:anywhere;margin-top:4px">' + esc(l.address) + '<br>' + esc(l.phone) + '</div>' +
+      '<dl class="dl"><dt>登録者</dt><dd>' + esc(regLabel(l)) + (l.agency_code ? ' <span class="small muted">' + esc(l.agency_code) + '</span>' : '') + '</dd>' +
+      (l.rep_name ? '<dt>担当営業</dt><dd>' + esc(l.rep_name) + '</dd>' : '') +
+      '<dt>台数</dt><dd>' + l.quantity + '台</dd>' +
+      '<dt>販売価格(1台)</dt><dd class="money">' + manTxt(l.unit_price_man) + '</dd>' +
+      '<dt>合計(税別)</dt><dd class="money">' + manTxt(Math.round(Number(l.unit_price_man) * l.quantity * 10) / 10) + '</dd>' +
+      '<dt>登録日</dt><dd>' + ymd(l.created_at) + '</dd>' +
+      (l.status === '商談中' ? '<dt>優先権</dt><dd>' + (l.dup_status === '重複' ? '<span class="chip bad">なし(重複)</span>' :
+        dt(l.priority_until) + 'まで <span class="chip ' + (leadExpiring(l) ? 'warn' : 'ok') + '">' + (Number(l.days_left) <= 0 ? '今日まで' : 'あと' + l.days_left + '日') + '</span>') + '</dd>' : '') +
+      (l.extend_count ? '<dt>延長</dt><dd>' + l.extend_count + '回</dd>' : '') +
+      (l.closed_date ? '<dt>' + esc(l.status) + '日</dt><dd>' + dt(l.closed_date) + '</dd>' : '') +
+      (orders.length ? '<dt>発注</dt><dd>' + orders.map(function (n) { return 'No.' + esc(n); }).join('<br>') + '</dd>' : '') + '</dl>' +
+      (l.note ? '<div class="small" style="overflow-wrap:anywhere">メモ: ' + esc(l.note) + '</div>' : '');
+    // 重複
+    if (leadDupPending(l)) {
+      h += '<div class="notice warn"><b>重複の確認</b>(' + days(l.dup_days) + (Number(l.dup_days) > 0 ? '経過' : '') + '): 別の登録者の商談と電話か住所が一致しています。登録者には「確認中」とだけ表示しています。' +
+        leadMatchesHtml(l) +
+        '<div class="acts"><button class="btn small primary" data-act="dupok" type="button">問題なし</button><button class="btn small danger" data-act="dupng" type="button">重複(優先権なし)</button></div></div>';
+    } else if (l.dup_status) {
+      h += '<details class="log"><summary>重複の確認: ' + esc(l.dup_status === '重複' ? '重複(優先権なし)' : l.dup_status) + (l.dup_comment ? '(' + esc(l.dup_comment) + ')' : '') + '</summary>' + leadMatchesHtml(l) +
+        '<div class="acts"><button class="btn small" data-act="' + (l.dup_status === '重複' ? 'dupok' : 'dupng') + '" type="button">' + (l.dup_status === '重複' ? '問題なしに変える' : '重複に変える') + '</button></div></details>';
+    } else if ((l.matches || []).length) {
+      h += '<details class="log"><summary>電話・住所が一致する他の商談(' + l.matches.length + '件)</summary>' + leadMatchesHtml(l) + '</details>';
+    }
+    // 価格
+    if (ap && ap.status === '申請中') {
+      h += '<div class="notice warn"><b>' + esc(ap.kind) + '</b>(' + days(ap.days_waiting) + (Number(ap.days_waiting) > 0 ? '経過' : '') + '): 1台 ' + manTxt(l.unit_price_man) + '。' +
+        (l.channel === '代理店' ? '商談・発注は止めていません(相談の記録)。' : '事前承認が必要です。') +
+        '<div class="acts"><button class="btn small primary" data-act="appr" type="button">' + (l.channel === '代理店' ? '承認(相談済み)' : '承認する') + '</button><button class="btn small danger" data-act="rej" type="button">却下する</button></div></div>';
+    } else if (ap && ap.status === '却下') {
+      h += '<div class="notice bad">' + esc(ap.kind) + ': 却下' + (ap.comment ? '(' + esc(ap.comment) + ')' : '') + '</div>';
+    } else if (ap && ap.status === '承認') {
+      h += '<div class="small muted">' + esc(ap.kind) + ': 承認済み(' + ymd(ap.decided_at) + ')</div>';
+    }
+    h += '<div class="acts"><button class="btn small" data-act="note" type="button">進展メモ</button>' +
+      (l.status === '商談中' || l.status === '優先権切れ' ? '<button class="btn small primary" data-act="won" type="button">成約</button><button class="btn small danger" data-act="lost" type="button">失注</button>' : '') +
+      '<button class="btn small" data-act="status" type="button">状態を変更</button><button class="btn small" data-act="edit" type="button">編集</button></div>';
+    if (ev.length) {
+      h += '<details class="log"><summary>経緯(' + ev.length + '件)</summary><table class="hist"><tbody>' + ev.map(function (e) {
+        return '<tr><td style="white-space:nowrap">' + ymd(e.created_at) + '</td><td class="memo"><b>' + esc(e.kind) + '</b> <span class="small muted">' + esc(e.actor) + '</span>' +
+          (e.priority_after && e.priority_before ? '<br><span class="small muted">優先権 ' + dt(e.priority_before) + ' → ' + dt(e.priority_after) + '</span>' : '') +
+          (e.note ? '<br>' + esc(e.note) : '') + '</td></tr>';
+      }).join('') + '</tbody></table></details>';
+    }
+    return h + '</article>';
+  }
+  function renderLeads() {
+    if (state.leadErr) { showLeadErr(); return; }
+    var all = state.leads || [], f = LE_FILTERS.filter(function (x) { return x[0] === state.leFilter; })[0] || LE_FILTERS[0];
+    var html = '<div class="ag">' +
+      (pendingCount() ? '<div class="notice warn">営業パートナーからの未確認の登録(電力切替の申込)が ' + pendingCount() + '件あります。 <button class="btn small" id="gosub2" type="button">営業登録を見る</button></div>' : '') +
+      '<div class="kpis" role="group" aria-label="商談の絞り込み">' + LE_FILTERS.map(function (x) {
+        return '<button class="kpi" type="button" data-lf="' + esc(x[0]) + '" aria-pressed="' + (x === f) + '"><span>' + esc(x[0]) + '</span><b>' + all.filter(x[1]).length + '件</b></button>';
+      }).join('') + '</div>' +
+      '<div class="row between" style="margin-bottom:12px;align-items:flex-end"><label class="field" style="margin:0;flex:1 1 220px"><span class="small muted">検索(お客様名・電話・住所・No.・登録者)</span>' +
+      '<input type="text" id="leq" value="' + esc(state.leQ) + '" autocomplete="off"></label>' +
+      '<button class="btn primary" id="newl" type="button">＋ 商談を代理登録</button></div>' +
+      '<p class="muted" style="margin-top:0">優先権は登録から60日。進展メモを登録すると、その日から60日に延びます。重複は、別の登録者の商談と電話か住所が一致したときに「確認中」になります。</p>' +
+      '<div id="lelist"></div></div>';
+    document.getElementById('body').innerHTML = html;
+    var gs = document.getElementById('gosub2'); if (gs) gs.addEventListener('click', function () { state.tab = 'submissions'; render(); });
+    each('button[data-lf]', function (b) { b.addEventListener('click', function () { state.leFilter = b.getAttribute('data-lf'); renderLeads(); }); });
+    document.getElementById('newl').addEventListener('click', function () { editLead(null); });
+    document.getElementById('leq').addEventListener('input', function (e) { state.leQ = e.target.value; drawLeadList(f); });
+    drawLeadList(f);
+  }
+  function drawLeadList(f) {
+    var q = state.leQ.normalize('NFKC').toLowerCase().replace(/\s/g, ''), qd = q.replace(/[^0-9]/g, '');
+    var list = (state.leads || []).filter(f[1]).filter(function (l) {
+      if (!q) return true;
+      var hay = [l.client_name, l.address, l.lead_no, regLabel(l)].join(' ').normalize('NFKC').toLowerCase().replace(/\s/g, '');
+      return hay.indexOf(q) >= 0 || (qd.length >= 3 && String(l.phone || '').replace(/[^0-9]/g, '').indexOf(qd) >= 0);
+    });
+    var box = document.getElementById('lelist');
+    box.innerHTML = list.length ? '<div class="cards">' + list.map(leadCard).join('') + '</div>' :
+      '<div class="card"><p style="margin:0">' + ((state.leads || []).length ? '該当する商談はありません。' : 'まだ商談が登録されていません。') + '</p></div>';
+    Array.prototype.forEach.call(box.querySelectorAll('article[data-leid]'), function (el) {
+      var l = byId(state.leads, el.getAttribute('data-leid'));
+      var on = function (act, fn) { Array.prototype.forEach.call(el.querySelectorAll('[data-act="' + act + '"]'), function (b) { b.addEventListener('click', fn); }); };
+      on('dupok', function () { decideLeadDup(l, '問題なし'); });
+      on('dupng', function () { decideLeadDup(l, '重複'); });
+      on('appr', function () { decideLeadPrice(l, '承認'); });
+      on('rej', function () { decideLeadPrice(l, '却下'); });
+      on('note', function () { leadNoteDialog(l); });
+      on('won', function () { leadStatusDialog(l, '成約'); });
+      on('lost', function () { leadStatusDialog(l, '失注'); });
+      on('status', function () { leadStatusDialog(l, null); });
+      on('edit', function () { editLead(l.id); });
+    });
+  }
+  function leadHead(l) { return '<p class="small muted">No.' + esc(l.lead_no) + ' / ' + esc(l.client_name) + '様 / ' + esc(regLabel(l)) + '</p>'; }
+  function decideLeadDup(l, result) {
+    confirmDialog(result === '問題なし' ? '重複の確認: 問題なし' : '重複の確認: 重複(優先権なし)',
+      leadHead(l) + (result === '問題なし'
+        ? '<p>別のお客様、または両方の商談を有効とします。登録者の「確認中」の表示が消えます。</p>'
+        : '<p>この商談を重複(後から登録)と判断し、優先権をなくします。登録者には「優先権なし」とだけ表示されます(相手の情報は見せません)。</p>'),
+      result === '問題なし' ? '問題なしにする' : '重複にする', result === '問題なし' ? 'primary' : 'danger', 'コメント(社内用)', false, function (memo, btn) {
+        sb.rpc('kj_admin_decide_lead_dup', { p_id: l.id, p_result: result, p_comment: memo || null })
+          .then(function (r) { done(r, result === '問題なし' ? '問題なしにしました' : '重複にしました', '処理できませんでした', btn); });
+      });
+  }
+  function decideLeadPrice(l, result) {
+    var ap = l.approval; if (!ap) return;
+    confirmDialog(result === '承認' ? ap.kind + 'を承認' : ap.kind + 'を却下',
+      leadHead(l) + '<dl class="dl"><dt>販売価格(1台)</dt><dd class="money">' + manTxt(l.unit_price_man) + '</dd><dt>台数</dt><dd>' + l.quantity + '台</dd></dl>' +
+      '<p class="small muted">LINE等で合意済みでも、このボタンを押したものだけが承認になります。' + (l.channel === '代理店' ? '代理店の商談・発注はどちらでも止まりません。' : '') + '</p>',
+      result === '承認' ? '承認する' : '却下する', result === '承認' ? 'primary' : 'danger', 'コメント', false, function (memo, btn) {
+        sb.rpc('kj_admin_decide_approval', { p_id: ap.id, p_result: result, p_comment: memo || null })
+          .then(function (r) { done(r, result === '承認' ? '承認しました' : '却下しました', '処理できませんでした', btn); });
+      });
+  }
+  function leadNoteDialog(l) {
+    var ext = l.status === '商談中' && l.dup_status !== '重複';
+    openDialog('<form id="lnf" class="dlg ag" novalidate><h2>進展メモ</h2>' + leadHead(l) +
+      '<label class="field"><span>内容 *</span><textarea name="note" rows="4" maxlength="1000"></textarea></label>' +
+      '<label class="row" style="font-weight:700;margin:0 0 12px;min-height:44px"><input type="checkbox" name="internal" style="width:22px;height:22px"> 社内メモにする(登録者に見せず、優先権も延長しない)</label>' +
+      '<p class="small muted">' + (ext ? '社内メモでなければ、優先権が今日から60日に延びます(今の期限: ' + dt(l.priority_until) + ')。登録者の画面の経緯にも出ます。' : 'この商談は優先権の延長の対象ではありません(記録だけ残ります)。') + '</p>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">記録する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('lnf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, note = f.elements.note.value.trim();
+      if (!note) { toast('内容を入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_add_lead_note', { p_id: l.id, p_note: note, p_internal: f.elements.internal.checked }).then(function (r) {
+        done(r, r.data && r.data.extended ? '記録しました。優先権を ' + dt(r.data.priority_until) + ' まで延長しました' : '記録しました', '記録できませんでした', s);
+      });
+    });
+  }
+  function leadStatusDialog(l, to) {
+    var opts = LEAD_STATUSES.filter(function (s) { return s !== l.status; });
+    var ap = l.approval;
+    var warnSp = l.channel === '営業パートナー' && ap && ap.status !== '承認';
+    openDialog('<form id="lsf" class="dlg ag" novalidate><h2>' + (to ? esc(to) + 'にする' : '状態を変更') + '</h2>' + leadHead(l) +
+      '<p class="small">今の状態: <b>' + esc(l.status) + '</b></p>' +
+      (to ? '<input type="hidden" name="to" value="' + esc(to) + '">' :
+        '<label class="field"><span>変更後の状態</span><select name="to">' + opts.map(function (s) { return '<option>' + esc(s) + '</option>'; }).join('') + '</select></label>') +
+      '<div id="lsnote"></div>' +
+      '<label class="field"><span>メモ' + (l.channel === '代理店' ? '(代理店の画面の経緯にも出ます)' : '') + '</span><textarea name="note" rows="2" maxlength="1000"></textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">変更する</button></div></form>');
+    var f = document.getElementById('lsf');
+    var hint = function () {
+      var v = f.elements.to.value, t = [];
+      if (v === '商談中') t.push('商談中に戻すと、優先権を今日から60日に付け直し、重複をもう一度確かめます。');
+      if (v === '失注') t.push('申請中の価格の承認は取下げになります。');
+      if (v === '成約' && warnSp) t.push('販売価格200万円未満の承認が' + (ap.status === '却下' ? '却下' : 'まだ') + 'です。');
+      if (v === '成約' && leadDupPending(l)) t.push('重複の確認がまだです。');
+      document.getElementById('lsnote').innerHTML = t.map(function (x) { return '<div class="notice warn">' + esc(x) + '</div>'; }).join('');
+    };
+    if (f.elements.to.tagName === 'SELECT') f.elements.to.addEventListener('change', hint);
+    hint();
+    document.getElementById('c').addEventListener('click', closeDialog);
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var v = f.elements.to.value, s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_set_lead_status', { p_id: l.id, p_status: v, p_note: f.elements.note.value.trim() || null })
+        .then(function (r) { done(r, '「' + v + '」にしました', '変更できませんでした', s); });
+    });
+  }
+  function editLead(id) {
+    var l = id ? byId(state.leads, id) : null, isNew = !l; l = l || { channel: '代理店', quantity: 1 };
+    var v = function (k) { return esc(l[k] == null ? '' : l[k]); };
+    var ags = (state.agencies || []).filter(function (a) { return a.status === '有効'; });
+    var sas = state.salesAgents || [];
+    openDialog('<form id="lef" class="dlg ag" novalidate><h2>' + (isNew ? '商談を代理登録' : '商談を編集') + '</h2>' +
+      (isNew ? '<label class="field"><span>チャネル *</span><select name="channel">' + ['代理店', '営業パートナー', '店主'].map(function (c) { return '<option>' + c + '</option>'; }).join('') + '</select></label>' +
+        '<label class="field" id="f-ag"><span>代理店 *</span><select name="agency_id"><option value="">選んでください</option>' + ags.map(function (a) {
+          return '<option value="' + esc(a.id) + '">' + esc(a.name) + (a.code ? '(' + esc(a.code) + ')' : '') + '</option>'; }).join('') + '</select></label>' +
+        '<label class="field" id="f-sa"><span>営業パートナー *</span><select name="sales_agent_id"><option value="">選んでください</option>' + sas.map(function (a) {
+          return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>'; }).join('') + '</select></label>'
+        : leadHead(l) + '<p class="small muted">チャネル・登録者は変えられません。電話か住所を変えると、重複の確認をやり直します。価格・台数を変えると、価格の判定をやり直します。</p>') +
+      '<label class="field"><span>お客様名 *</span><input type="text" name="client_name" maxlength="100" value="' + v('client_name') + '"></label>' +
+      '<label class="field"><span>住所(番地まで) *</span><input type="text" name="address" maxlength="200" value="' + v('address') + '"></label>' +
+      '<label class="field"><span>電話番号 *</span><input type="text" inputmode="tel" name="phone" maxlength="30" value="' + v('phone') + '"></label>' +
+      '<div class="grid2"><label class="field"><span>販売価格(1台・税別・万円) *</span><input type="text" inputmode="decimal" name="unit_price_man" maxlength="7" value="' + v('unit_price_man') + '"></label>' +
+      '<label class="field"><span>台数 *</span><input type="number" inputmode="numeric" min="1" max="99" name="quantity" value="' + v('quantity') + '"></label></div>' +
+      '<div id="leprice"></div>' +
+      '<label class="field"><span>メモ</span><textarea name="note" rows="2" maxlength="1000">' + v('note') + '</textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">' + (isNew ? '登録する' : '保存する') + '</button></div></form>');
+    var f = document.getElementById('lef');
+    var priceOf = function () { var s = f.elements.unit_price_man.value.normalize('NFKC').replace(/[,\s万円]/g, ''); return /^\d{1,4}(\.\d)?$/.test(s) ? Number(s) : null; };
+    var upd = function () {
+      var ch = isNew ? f.elements.channel.value : l.channel, p = priceOf();
+      if (isNew) {
+        document.getElementById('f-ag').classList.toggle('hidden', ch !== '代理店');
+        document.getElementById('f-sa').classList.toggle('hidden', ch !== '営業パートナー');
+      }
+      var t = p == null ? '' : (ch === '代理店' && p <= 180 ? '1台180万円以下: 「販売価格180万円以下相談」として記録します(商談は止めません)。' :
+        (ch === '営業パートナー' && p < 200 ? '1台200万円未満: 「販売価格200万円未満」の承認待ちになります。' : ''));
+      document.getElementById('leprice').innerHTML = t ? '<div class="notice warn">' + esc(t) + '</div>' : '';
+    };
+    ['change', 'input'].forEach(function (t) { f.addEventListener(t, upd); });
+    upd();
+    document.getElementById('c').addEventListener('click', closeDialog);
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var g = function (n) { return f.elements[n] ? f.elements[n].value.normalize('NFKC').trim() : ''; };
+      var p = { id: isNew ? '' : l.id, client_name: g('client_name'), address: g('address'), phone: g('phone'),
+        unit_price_man: priceOf() == null ? g('unit_price_man') : String(priceOf()), quantity: g('quantity'), note: f.elements.note.value.trim() };
+      if (isNew) {
+        p.channel = g('channel'); p.agency_id = g('agency_id'); p.sales_agent_id = g('sales_agent_id');
+        if (p.channel === '代理店' && !p.agency_id) { toast('代理店を選んでください', true); return; }
+        if (p.channel === '営業パートナー' && !p.sales_agent_id) { toast('営業パートナーを選んでください', true); return; }
+      }
+      if (!p.client_name || !p.address || !p.phone) { toast('お客様名・住所・電話番号を入力してください', true); return; }
+      if (priceOf() == null) { toast('販売価格は1台あたりの万円で入力してください(例: 200)', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_save_lead', { p: p }).then(function (r) {
+        if (r.error) { s.disabled = false; toast(errMsg(r.error, '保存できませんでした'), true); return; }
+        var d = r.data || {};
+        state.tab = 'leads';
+        if (!isNew) { // 修正: 結果は一覧に出るので、ひとことだけ
+          closeDialog(); toast('保存しました' + (d.checking ? '(重複の確認中)' : '')); reloadAg(); return;
+        }
+        if (d.checking || d.approval_kind) {
+          openDialog('<div class="dlg ag"><h2>登録しました(No.' + esc(d.lead_no) + ')</h2>' +
+            (d.checking ? '<div class="notice warn">別の登録者の商談と電話か住所が一致したため、重複の「確認中」になりました。一覧で相手を確認してください。</div>' : '') +
+            (d.approval_kind ? '<div class="notice warn">価格の判定: ' + esc(d.approval_kind) + '</div>' : '') +
+            '<div class="actions"><button class="btn primary" id="c" type="button">閉じる</button></div></div>');
+          document.getElementById('c').addEventListener('click', closeDialog);
+          reloadAg();
+        } else { closeDialog(); toast('登録しました(No.' + d.lead_no + ')'); reloadAg(); }
       });
     });
   }

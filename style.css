@@ -205,4 +205,7 @@ a.home-card:active { transform: translateY(1px); }
 .ag details.log { margin-top: 10px; }
 .ag details.log > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--ink-soft); font-weight: 700; }
 .ag .dl dd .chip { white-space: nowrap; }
+/* 商談: 重複の相手(注意枠の中に並べる) */
+.ag .match { border-top: 1px solid rgba(20, 33, 61, .15); padding: 8px 0 4px; margin-top: 8px; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.ag .match .row b { min-width: 0; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } .toast { transition: none; } }

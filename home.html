@@ -7,6 +7,9 @@
 <meta name="theme-color" content="#14213d">
 <title>業務メニュー | 株式会社メディコム</title>
 <link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 </head>
 <body>
 <main id="app" class="wrap wide" aria-live="polite"></main>
@@ -80,8 +83,11 @@
             badge('保証登録待ち', c.orders_wait_warranty, 0),
             badge('審査中の代理店', c.agencies_reviewing, 0),
             badge('与信枠超過', c.agencies_credit_over, 0, 'bad')] },
-      { href: 'admin.html#submissions', t: '商談登録', d: '営業マンが登録した商談の確認・確定(確定すると施工管理の案件になります)',
-        b: [badge('未確認', c.submissions_pending, c.submissions_oldest_days)] },
+      { href: 'admin.html#leads', t: '商談登録', d: '代理店・営業パートナー・店主の商談(重複の確認・価格の承認・優先権)と、営業マンの登録の確認・確定',
+        b: [badge('重複の確認', c.leads_dup_pending, c.leads_dup_oldest_days, 'bad'),
+            badge('価格の承認待ち', c.lead_approvals_pending, c.lead_approvals_oldest_days),
+            badge('優先権切れ間近', c.leads_expiring, 0),
+            badge('営業登録 未確認', c.submissions_pending, c.submissions_oldest_days)] },
       { href: 'agents/agent-admin.html', t: '営業パートナー', d: '応募者の管理、歩合計算、成約記録・歩合の支払', b: [] },
       { href: 'mitsumori/', t: '見積', d: '見積書・請求書の作成', b: [] }
     ];
@@ -92,7 +98,7 @@
           (x.b.length ? badges(x.b) : '') + '</a>';
       }).join('') + '</nav>' +
       '<p class="small muted" style="margin-top:20px">営業マン・代理店に案内するページ: ' +
-      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agents/">営業パートナー応募フォーム</a> / <a href="./">施工写真(請負会社用)</a></p>';
+      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agency.html">商談登録(代理店用)</a> / <a href="agents/">営業パートナー応募フォーム</a> / <a href="./">施工写真(請負会社用)</a></p>';
     document.getElementById('out').addEventListener('click', function () { sb.auth.signOut().then(function () { viewLogin(); }); });
     var re = document.getElementById('re'); if (re) re.addEventListener('click', function () { this.disabled = true; loadCounts().then(render); });
   }
