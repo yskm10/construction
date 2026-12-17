@@ -55,6 +55,8 @@ input[type=text], input[type=password], input[type=email], input[type=date], inp
   width: 100%; min-height: 48px; padding: 10px 12px; font: inherit; color: var(--ink);
   background: #fff; border: 2px solid var(--line); border-radius: 10px;
 }
+/* iOS Safari の日付入力が固有の最小幅ではみ出すのを防ぐ */
+input[type=date] { min-width: 0; max-width: 100%; -webkit-appearance: none; appearance: none; text-align: left; }
 input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible, summary:focus-visible {
   outline: 3px solid var(--accent); outline-offset: 2px; border-color: var(--accent);
 }
