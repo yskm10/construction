@@ -31,6 +31,55 @@
   var token = store.get('kj_token');
   var companyName = store.get('kj_company') || '';
   var busy = false; // 写真送信中
+  // 'company' = 請負会社(ID・パスワード方式) / 'owner' = 店主(admin.html・home.html と同じ Supabase Auth)
+  // 店主モードは全案件の写真を見て、追加できる(agents/portal.html の店主モードと同じ方式)
+  var mode = null;
+  var loginKind = store.get('kj_login_kind') === 'owner' ? 'owner' : 'company';
+  function T(companyText, ownerText) { return mode === 'owner' ? ownerText : companyText; }
+
+  // ---- 店主モード用の Supabase クライアント ----
+  // 請負会社の画面を重くしないよう、店主ログインを使うときだけ読み込む
+  var sb = null, sbLoading = null;
+  function loadSb() {
+    if (sb) return Promise.resolve(sb);
+    if (!sbLoading) {
+      sbLoading = new Promise(function (resolve, reject) {
+        function make() {
+          try { sb = window.supabase.createClient(API, KEY); resolve(sb); } catch (e) { sbLoading = null; reject(e); }
+        }
+        if (window.supabase && window.supabase.createClient) { make(); return; }
+        var s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+        s.onload = make;
+        s.onerror = function () { sbLoading = null; s.remove(); reject(new Error('sdk')); };
+        document.head.appendChild(s);
+      });
+    }
+    return sbLoading;
+  }
+  // 同じドメインで店主がログイン済みなら、Supabase のセッションが localStorage に残っている
+  function hasOwnerSessionHint() {
+    try {
+      for (var i = 0; i < localStorage.length; i++) { if (/^sb-.+-auth-token$/.test(localStorage.key(i) || '')) return true; }
+    } catch (e) {}
+    return false;
+  }
+  function ownerRpc(fn, args) {
+    return loadSb().then(function (c) { return c.rpc(fn, args || {}); }).then(function (r) {
+      if (r.error) { var e = new Error(r.error.message || 'error'); e.code = r.error.code; throw e; }
+      return r.data;
+    });
+  }
+  function checkOwner() {
+    return ownerRpc('is_owner').then(function (d) { return d === true; });
+  }
+  function isOwnerExpired(e) { return mode === 'owner' && e && (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST303'); }
+  // 店主モードで権限エラー(セッション切れ・店主以外のアカウント)になったとき
+  function ownerExpired() {
+    mode = null;
+    var after = function () { location.hash = '#/'; viewLogin('ログインの有効期限が切れたか、店主のアカウントではありません。もう一度ログインしてください。', 'owner'); };
+    loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -70,15 +119,23 @@
   }
   function isExpired(e) { return e && (e.code === '28000' || e.message === 'unauthorized'); }
   function logout(silent) {
+    if (mode === 'owner') {
+      mode = null;
+      var after = function () { if (!silent) toast('ログアウトしました'); location.hash = '#/'; viewLogin(null, 'owner'); };
+      loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
+      return;
+    }
     if (token) { rpc('kj_logout', { p_token: token }).catch(function () {}); }
-    token = null; store.del('kj_token'); store.del('kj_company');
+    token = null; store.del('kj_token'); store.del('kj_company'); mode = null; loginKind = 'company';
     if (!silent) toast('ログアウトしました');
     location.hash = '#/';
     route();
   }
   function onError(e, fallback) {
-    if (isExpired(e)) {
-      token = null; store.del('kj_token'); store.del('kj_company');
+    if (isOwnerExpired(e)) { ownerExpired(); return; }
+    if (mode === 'owner' && e && e.message === 'sdk') { toast('ログインの準備ができませんでした。電波の良い場所でページを読み込み直してください', true); return; }
+    if (mode !== 'owner' && isExpired(e)) {
+      token = null; store.del('kj_token'); store.del('kj_company'); mode = null; loginKind = 'company';
       location.hash = '#/';
       route();
       toast('ログインの有効期限が切れました。もう一度ログインしてください', true);
@@ -89,8 +146,12 @@
 
   // ---- ヘッダー ----
   function header() {
+    if (mode === 'owner') {
+      return '<div class="top withnav"><div class="brand">施工管理<small>店主モード</small></div>' +
+        '<div class="topnav"><a class="btn ghost small" href="home.html">ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
+    }
     return '<div class="top"><div class="brand">施工管理<small>株式会社メディコム</small></div>' +
-      (token ? '<div class="who">' + esc(companyName) + '<br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') +
+      (mode === 'company' && token ? '<div class="who">' + esc(companyName) + '<br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') +
       '</div>';
   }
   function bindHeader() {
@@ -99,8 +160,26 @@
   }
 
   // ---- ログイン ----
-  function viewLogin(msg) {
-    app.innerHTML = header() +
+  function loginTabs(kind) {
+    function tab(k, label) {
+      return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>';
+    }
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('company', '請負会社') + tab('owner', '店主ログイン') + '</div>';
+  }
+  function bindLoginTabs() {
+    Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
+      t.addEventListener('click', function () {
+        var k = t.getAttribute('data-kind');
+        store.set('kj_login_kind', k);
+        viewLogin(null, k);
+      });
+    });
+  }
+  function viewLogin(msg, kind) {
+    ++navSeq; // 読み込み中の古い応答で画面を上書きしない
+    loginKind = kind || loginKind;
+    if (loginKind === 'owner') { viewOwnerLogin(msg); return; }
+    app.innerHTML = header() + loginTabs('company') +
       '<div class="card">' +
       '<h1>ログイン</h1><p class="sub">メディコムからお知らせしたIDとパスワードを入力してください。</p>' +
       (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
@@ -109,6 +188,7 @@
       '<label class="field"><span>パスワード</span><input id="pw" name="password" type="password" autocomplete="current-password" required></label>' +
       '<button class="btn primary block" id="go" type="submit">ログイン</button>' +
       '</form></div>';
+    bindLoginTabs();
     var f = document.getElementById('f');
     f.addEventListener('submit', function (ev) {
       ev.preventDefault();
@@ -120,6 +200,7 @@
         if (r && r.ok) {
           token = r.token; companyName = r.company_name || '';
           store.set('kj_token', token); store.set('kj_company', companyName);
+          mode = 'company';
           location.hash = '#/'; route();
         } else if (r && r.error === 'locked') {
           viewLogin('入力の誤りが続いたため、一時的に使えません。15分ほどしてからもう一度お試しください。');
@@ -131,6 +212,77 @@
     var first = document.getElementById('lid'); if (first) first.focus();
   }
 
+  // ---- 店主ログイン(admin.html・home.html と同じ店主アカウント) ----
+  function viewOwnerLogin(msg) {
+    app.innerHTML = header() + loginTabs('owner') +
+      '<div class="card">' +
+      '<h1>店主ログイン</h1><p class="sub">施工管理の管理画面と同じ、店主のアカウント(メールアドレス・パスワード)でログインします。</p>' +
+      (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
+      '<form id="f" autocomplete="on" novalidate>' +
+      '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>' +
+      '<label class="field"><span>パスワード</span><input id="pw" type="password" autocomplete="current-password" required></label>' +
+      '<button class="btn primary block" id="go" type="submit">ログイン</button>' +
+      '</form></div>';
+    bindLoginTabs();
+    loadSb().catch(function () {}); // 先に読み込んでおく
+    document.getElementById('f').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var em = document.getElementById('em').value.trim(), pw = document.getElementById('pw').value;
+      if (!em || !pw) { viewOwnerLogin('メールアドレスとパスワードを入力してください'); return; }
+      var go = document.getElementById('go'); go.disabled = true; go.textContent = '確認中…';
+      loadSb().then(function (c) {
+        return c.auth.signInWithPassword({ email: em, password: pw }).then(function (r) {
+          if (r.error) { viewOwnerLogin('メールアドレスまたはパスワードが違います'); return; }
+          return checkOwner().then(function (ok) {
+            if (ok) { mode = 'owner'; route(); return; }
+            return c.auth.signOut().then(function () {
+              viewOwnerLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。');
+            });
+          });
+        });
+      }).catch(function () { viewOwnerLogin('通信に失敗しました。電波の良い場所でもう一度お試しください'); });
+    });
+    var first = document.getElementById('em'); if (first) first.focus();
+  }
+
+  // ---- データの読み込み(請負会社と店主で呼ぶ関数だけが違う) ----
+  var ownerProjects = null; // 店主: kj_admin_projects の最新(詳細画面の現場名・住所に使う)
+  function listProjects() {
+    if (mode !== 'owner') return rpc('kj_my_projects', { p_token: token });
+    return ownerRpc('kj_admin_projects').then(function (list) { ownerProjects = list || []; return ownerProjects; });
+  }
+  // 店主: kj_admin_project_photos({requirements, photos}) を請負会社の kj_project_detail と同じ形にする
+  function projectDetail(id) {
+    if (mode !== 'owner') return rpc('kj_project_detail', { p_token: token, p_project_id: id });
+    var findP = function () { return (ownerProjects || []).filter(function (x) { return x.id === id; })[0]; };
+    var getP = findP() ? Promise.resolve(findP()) : listProjects().then(findP);
+    return Promise.all([getP, ownerRpc('kj_admin_project_photos', { p_project_id: id })]).then(function (rs) {
+      var p = rs[0], ph = rs[1] || {};
+      if (!p) throw new Error('not found');
+      var photos = ph.photos || [];
+      return {
+        id: p.id, name: p.name, address: p.address, company_name: p.company_name,
+        requirements: (ph.requirements || []).map(function (r) {
+          return { id: r.id, sort: r.sort, label: r.label,
+            photos: photos.filter(function (x) { return String(x.requirement_id) === String(r.id); }) };
+        })
+      };
+    });
+  }
+  function signUrls(paths) {
+    if (mode !== 'owner') {
+      return fetch(API + '/functions/v1/kouji-api?action=url', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': KEY },
+        body: JSON.stringify({ token: token, paths: paths })
+      }).then(function (r) { return r.json(); }).then(function (res) { return (res && res.urls) || {}; });
+    }
+    // 店主: 既存の店主 SELECT ポリシーで署名付きURL(10分)を発行
+    return loadSb().then(function (c) { return c.storage.from('kouji-photos').createSignedUrls(paths, 600); }).then(function (s) {
+      var urls = {}; (s.data || []).forEach(function (x) { if (x.signedUrl) urls[x.path] = x.signedUrl; });
+      return urls;
+    });
+  }
+
   // ---- 現場一覧 ----
   function statusChip(s) {
     var cls = s === '完工' ? 'ok' : 'accent';
@@ -139,26 +291,29 @@
   var navSeq = 0; // 画面遷移の通し番号。遅れて届いた古い応答で画面を上書きしないため
   function viewList() {
     var my = ++navSeq;
-    app.innerHTML = header() + '<h1>担当の現場</h1><p class="sub">現場を選んで、写真を送ってください。</p><p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    var title = T('<h1>担当の現場</h1><p class="sub">現場を選んで、写真を送ってください。</p>',
+      '<h1>すべての現場</h1><p class="sub">現場を選ぶと、写真を見たり追加したりできます。金額などの編集は<a href="admin.html">管理画面</a>で行います。</p>');
+    app.innerHTML = header() + title + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
     bindHeader();
-    rpc('kj_my_projects', { p_token: token }).then(function (list) {
+    listProjects().then(function (list) {
       if (my !== navSeq) return;
-      var html = header() + '<h1>担当の現場</h1><p class="sub">現場を選んで、写真を送ってください。</p>';
+      var html = header() + title;
       if (!list || !list.length) {
-        html += '<div class="card"><p>担当の現場はまだありません。<br>メディコムからの連絡をお待ちください。</p></div>';
+        html += '<div class="card"><p>' + T('担当の現場はまだありません。<br>メディコムからの連絡をお待ちください。', '案件はまだありません。<br>管理画面の「案件」から追加してください。') + '</p></div>';
       } else {
         list.forEach(function (p) {
           var pct = p.required ? Math.round(100 * p.done / p.required) : 0;
           html += '<a class="card proj" href="#/p/' + esc(p.id) + '">' +
-            '<div class="row between"><div class="name">' + esc(p.name) + '</div>' + statusChip(p.status) + '</div>' +
-            '<div class="addr">' + esc(p.address || '') + '</div>' +
+            '<div class="row between" style="flex-wrap:nowrap;align-items:flex-start"><div class="name" style="min-width:0;overflow-wrap:anywhere">' + esc(p.name) + '</div>' + statusChip(p.status) + '</div>' +
+            '<div class="addr" style="overflow-wrap:anywhere">' + esc(p.address || '') + '</div>' +
+            (mode === 'owner' ? '<div class="small" style="margin:-6px 0 10px;overflow-wrap:anywhere">請負会社: <b>' + esc(p.company_name || '未設定') + '</b></div>' : '') +
             '<div class="bar' + (p.done >= p.required ? ' done' : '') + '" role="progressbar" aria-valuemin="0" aria-valuemax="' + p.required + '" aria-valuenow="' + p.done + '" aria-label="写真の進み具合"><i style="width:' + pct + '%"></i></div>' +
             '<div class="meta"><span>写真 ' + p.done + ' / ' + p.required + ' 項目</span><span>' + (p.end_date ? '完工予定 ' + fmtDate(p.end_date) : '') + '</span></div>' +
             '</a>';
         });
       }
       app.innerHTML = html; bindHeader();
-    }).catch(function (e) { onError(e); if (token) { app.innerHTML = header() + '<div class="notice bad">読み込めませんでした。</div><button class="btn block" id="retry" type="button">もう一度読み込む</button>'; bindHeader(); document.getElementById('retry').addEventListener('click', viewList); } });
+    }).catch(function (e) { if (my !== navSeq) return; onError(e); if (mode) { app.innerHTML = header() + '<div class="notice bad">読み込めませんでした。</div><button class="btn block" id="retry" type="button">もう一度読み込む</button>'; bindHeader(); document.getElementById('retry').addEventListener('click', viewList); } });
   }
 
   // ---- 現場詳細 ----
@@ -167,12 +322,12 @@
     var my = ++navSeq;
     app.innerHTML = header() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
     bindHeader();
-    return rpc('kj_project_detail', { p_token: token, p_project_id: id }).then(function (d) {
+    return projectDetail(id).then(function (d) {
       if (my !== navSeq) return;
       currentDetail = d; renderDetail(d); loadThumbs(d);
     }).catch(function (e) {
       if (my !== navSeq) return;
-      if (isExpired(e)) { onError(e); return; }
+      if ((mode !== 'owner' && isExpired(e)) || isOwnerExpired(e) || (e && e.message === 'sdk')) { onError(e); return; }
       app.innerHTML = header() + '<div class="notice bad">この現場は表示できません。</div><a class="btn block" href="#/">現場一覧へ戻る</a>';
       bindHeader();
     });
@@ -182,10 +337,12 @@
     var done = reqs.filter(function (r) { return r.photos && r.photos.length; }).length;
     var html = header() +
       '<p><a href="#/" class="btn ghost small">← 現場一覧</a></p>' +
-      '<h1>' + esc(d.name) + '</h1><p class="sub">' + esc(d.address || '') + '</p>' +
+      '<h1 style="overflow-wrap:anywhere">' + esc(d.name) + '</h1><p class="sub" style="overflow-wrap:anywhere">' + esc(d.address || '') +
+      (mode === 'owner' ? '<br>請負会社: <b>' + esc(d.company_name || '未設定') + '</b>' : '') + '</p>' +
       '<div class="card stack"><div class="row between"><b>撮影の進み具合</b><span class="chip ' + (done === reqs.length ? 'ok' : 'accent') + '">' + done + ' / ' + reqs.length + ' 項目</span></div>' +
       '<div class="bar' + (done === reqs.length ? ' done' : '') + '"><i style="width:' + (reqs.length ? Math.round(100 * done / reqs.length) : 0) + '%"></i></div>' +
-      (done === reqs.length ? '<div class="notice ok" style="margin:0">すべての写真がそろいました。ありがとうございます。</div>' : '<div class="small muted">撮り忘れがないよう、順番に撮影してください。</div>') +
+      (done === reqs.length ? '<div class="notice ok" style="margin:0">' + T('すべての写真がそろいました。ありがとうございます。', 'すべての写真がそろっています。') + '</div>'
+        : '<div class="small muted">' + T('撮り忘れがないよう、順番に撮影してください。', '足りない項目は、ここから写真を追加できます。') + '</div>') +
       '</div><div style="margin-top:14px">';
     reqs.forEach(function (r) {
       var n = (r.photos || []).length;
@@ -205,7 +362,9 @@
       inp.addEventListener('change', function () {
         var files = Array.prototype.slice.call(inp.files || []);
         inp.value = '';
-        if (files.length) sendFiles(d.id, Number(inp.getAttribute('data-file')), files);
+        // 請負会社は従来どおり数値で送る。店主は 006 の関数が text で受けるので文字列のまま
+        var rid = inp.getAttribute('data-file');
+        if (files.length) sendFiles(d.id, mode === 'owner' ? rid : Number(rid), files);
       });
     });
   }
@@ -214,11 +373,7 @@
     var paths = [];
     (d.requirements || []).forEach(function (r) { (r.photos || []).forEach(function (p) { paths.push(p.path); }); });
     if (!paths.length) return;
-    fetch(API + '/functions/v1/kouji-api?action=url', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'apikey': KEY },
-      body: JSON.stringify({ token: token, paths: paths })
-    }).then(function (r) { return r.json(); }).then(function (res) {
-      var urls = (res && res.urls) || {};
+    signUrls(paths).then(function (urls) {
       Object.keys(urls).forEach(function (k) { urlCache[k] = urls[k]; });
       Array.prototype.forEach.call(app.querySelectorAll('.thumbs button[data-path]'), function (b) {
         var u = urlCache[b.getAttribute('data-path')];
@@ -271,6 +426,7 @@
     });
   }
   function upload(projectId, reqId, blob) {
+    if (mode === 'owner') return ownerUpload(projectId, reqId, blob);
     var fd = new FormData();
     fd.append('token', token); fd.append('project_id', projectId);
     fd.append('requirement_id', String(reqId)); fd.append('file', blob, 'photo.jpg');
@@ -281,6 +437,23 @@
           return d;
         });
       });
+  }
+  // 店主: Edge Function を使わず、店主の JWT で Storage へ直接送る(migrations/006)
+  //   保存先を決める → kouji-photos へアップロード(上書きしない) → kouji.photos に登録
+  function ownerUpload(projectId, reqId, blob) {
+    var rid = Number(reqId);
+    return ownerRpc('kj_admin_prepare_photo', { p_project_id: projectId, p_requirement_id: rid }).then(function (r) {
+      var path = r && r.path;
+      if (!path) throw new Error('upload');
+      return loadSb().then(function (c) {
+        return c.storage.from('kouji-photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+      }).then(function (u) {
+        if (u.error) {
+          var e = new Error('storage'); e.status = Number(u.error.statusCode || u.error.status) || 0; e.detail = u.error.message; throw e;
+        }
+        return ownerRpc('kj_admin_register_photo', { p_project_id: projectId, p_requirement_id: rid, p_path: path });
+      });
+    });
   }
   function setBusy(on, label) {
     busy = on;
@@ -295,24 +468,30 @@
   }
   function sendFiles(projectId, reqId, files) {
     if (busy) return;
-    var ok = 0, fail = 0, expired = false, i = 0;
+    var ok = 0, fail = 0, expired = false, stopMsg = null, i = 0;
     setBusy(true, '送信中 (1/' + files.length + ')');
     function next() {
-      if (i >= files.length || expired) return Promise.resolve();
+      if (i >= files.length || expired || stopMsg) return Promise.resolve();
       var idx = i++;
       setBusy(true, '送信中 (' + (idx + 1) + '/' + files.length + ')');
       return toJpeg(files[idx]).then(function (b) { return upload(projectId, reqId, b); })
         .then(function () { ok++; })
         .catch(function (e) {
           fail++;
-          if (e && (e.message === 'unauthorized' || e.status === 401)) expired = true;
+          if (mode === 'owner') {
+            // 権限切れは止めてログインへ。準備中(P0001)や Storage の権限エラーは、残りも同じ結果になるので止める
+            if (isOwnerExpired(e) || (e && e.message === 'storage' && e.status === 401)) expired = true;
+            else if (e && e.code === 'P0001' && e.message) stopMsg = e.message;
+            else if (e && e.message === 'storage' && (e.status === 400 || e.status === 403)) stopMsg = '写真を保存できませんでした(保存の権限がありません)。データベースの設定(migrations/006)を確認してください';
+          } else if (e && (e.message === 'unauthorized' || e.status === 401)) expired = true;
         })
         .then(next);
     }
     next().then(function () {
       setBusy(false);
-      if (expired) { onError({ code: '28000' }); return; }
-      if (ok) toast(ok + '枚を送信しました' + (fail ? '(' + fail + '枚は失敗)' : ''));
+      if (expired) { if (mode === 'owner') ownerExpired(); else onError({ code: '28000' }); return; }
+      if (stopMsg) toast((ok ? ok + '枚を送信しました。' : '') + stopMsg, true);
+      else if (ok) toast(ok + '枚を送信しました' + (fail ? '(' + fail + '枚は失敗)' : ''));
       else toast('送信できませんでした。電波の良い場所でもう一度お試しください', true);
       viewDetail(projectId);
     });
@@ -320,18 +499,34 @@
 
   // ---- ルーティング ----
   function route() {
-    if (!token) { viewLogin(); return; }
+    if (mode !== 'owner') {
+      if (!token) { mode = null; viewLogin(); return; }
+      mode = 'company';
+    }
     var m = /^#\/p\/([0-9a-f-]{36})$/i.exec(location.hash);
     if (m) viewDetail(m[1]); else viewList();
   }
-  window.addEventListener('hashchange', function () { if (!busy) route(); });
+  window.addEventListener('hashchange', function () { if (!busy && mode) route(); });
   // 戻る操作・タブ復帰・画面を開き直したときも、一覧は必ず最新に取り直す
-  window.addEventListener('pageshow', function (e) { if (e.persisted && !busy && token) route(); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && !busy && mode) route(); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && !busy && token && !/^#\/p\//.test(location.hash)) viewList();
+    if (document.visibilityState === 'visible' && !busy && mode && !/^#\/p\//.test(location.hash)) viewList();
   });
   window.addEventListener('beforeunload', function (e) { if (busy) { e.preventDefault(); e.returnValue = ''; } });
-  route();
+
+  // 起動: 店主のセッションがあれば店主モード。なければ従来どおり(請負会社のログイン or ログイン画面)
+  function boot() {
+    if (!hasOwnerSessionHint()) { route(); return; }
+    app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    loadSb().then(function (c) { return c.auth.getSession(); }).then(function (r) {
+      if (!r || !r.data || !r.data.session) return false;
+      return checkOwner();
+    }).then(function (ok) {
+      if (ok) mode = 'owner';
+      route();
+    }, function () { route(); });
+  }
+  boot();
 })();
 </script>
 </body>
