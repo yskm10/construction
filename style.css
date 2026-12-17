@@ -125,8 +125,9 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 .toast.bad { background: var(--bad); }
 
 /* 管理画面 */
-.tabs { display: flex; gap: 6px; margin-bottom: 16px; border-bottom: 2px solid var(--line); }
-.tab { padding: 10px 16px; font: inherit; font-weight: 800; background: none; border: none; border-bottom: 4px solid transparent; margin-bottom: -2px; cursor: pointer; color: var(--ink-soft); }
+/* スマホ幅でタブが入りきらないときは横にスクロール(下線は内側の影で描き、縦スクロールが出ないようにする) */
+.tabs { display: flex; gap: 6px; margin-bottom: 16px; box-shadow: inset 0 -2px 0 var(--line); overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.tab { flex: none; white-space: nowrap; min-height: 44px; padding: 10px 16px; font: inherit; font-weight: 800; background: none; border: none; border-bottom: 4px solid transparent; cursor: pointer; color: var(--ink-soft); }
 .tab[aria-selected=true] { color: var(--ink); border-bottom-color: var(--accent); }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
 .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
@@ -141,4 +142,65 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 .secret { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 18px; letter-spacing: .04em; background: var(--accent-soft); border: 2px dashed var(--accent); border-radius: 10px; padding: 10px 12px; word-break: break-all; }
 .spinner { width: 22px; height: 22px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* 管理画面の右上(ホーム・ログアウト)。会社名を出す .who とは別 */
+.topnav { flex: none; display: flex; gap: 8px; }
+.topnav .btn { min-height: 44px; }
+.top .brand { min-width: 0; }
+/* ボタンが2つ並ぶヘッダーは、入りきらない幅(スマホ)ではボタンを次の行の右端へ */
+.top.withnav { flex-wrap: wrap; row-gap: 8px; }
+.top.withnav .topnav { margin-left: auto; }
+
+/* ホーム(入口ページ) */
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+a.home-card { display: flex; flex-direction: column; gap: 8px; min-height: 120px; min-width: 0; padding: 16px 18px; color: inherit; text-decoration: none; background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--accent); border-radius: var(--radius); box-shadow: var(--shadow); -webkit-tap-highlight-color: transparent; }
+a.home-card:active { transform: translateY(1px); }
+.home-card .t { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 20px; font-weight: 800; line-height: 1.3; }
+.home-card .t::after { content: "›"; flex: none; font-size: 28px; line-height: 1; color: var(--ink-soft); }
+.home-card .d { font-size: 16px; color: var(--ink-soft); }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.badge { display: inline-block; max-width: 100%; padding: 4px 10px; border-radius: 10px; overflow-wrap: anywhere; font-size: 14px; font-weight: 800; line-height: 1.5; background: var(--warn-soft); color: var(--warn); font-variant-numeric: tabular-nums; }
+.badge.bad { background: var(--bad-soft); color: var(--bad); }
+.badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.none { background: #efece4; color: var(--ink-soft); }
+
+/* 代理店・発注タブ(本文16px・ボタン44px以上) */
+.ag, .ag p, .ag .notice, .ag .dl, .ag label.field { font-size: 16px; }
+.ag .small { font-size: 14px; }
+.ag .chip { font-size: 14px; padding: 2px 10px; }
+.ag .btn.small { min-height: 44px; font-size: 16px; }
+.ag .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; }
+.ag .card { min-width: 0; }
+.ag .hd { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.ag .hd .chip { flex: none; margin-top: 2px; }
+.ag .name { min-width: 0; font-size: 18px; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere; }
+.ag .dl dt { white-space: nowrap; }
+.ag .dl dd { min-width: 0; overflow-wrap: anywhere; }
+.ag .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ag .acts .btn { flex: 1 1 auto; }
+.ag .notice { margin: 8px 0; overflow-wrap: anywhere; }
+.ag button.kpi { font: inherit; color: inherit; text-align: left; cursor: pointer; min-height: 44px; width: 100%; }
+.ag button.kpi[aria-pressed=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ag .kpi span { font-size: 14px; }
+.ag textarea { font-size: 16px; }
+.ag .hist { width: 100%; border-collapse: collapse; font-size: 16px; font-variant-numeric: tabular-nums; }
+.ag .hist th, .ag .hist td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.ag .hist .num { text-align: right; white-space: nowrap; }
+.ag .hist td.memo { overflow-wrap: anywhere; }
+.ag details.unit { border: 2px solid var(--line); border-radius: 12px; background: #fff; }
+.ag details.unit + details.unit { margin-top: 8px; }
+.ag details.unit[open] { border-color: var(--accent); }
+.ag details.unit > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 48px; padding: 8px 12px; cursor: pointer; list-style: none; }
+.ag details.unit > summary::-webkit-details-marker { display: none; }
+.ag details.unit > summary .who-at { flex: 1 1 120px; min-width: 0; color: var(--ink-soft); overflow-wrap: anywhere; }
+.ag details.unit > form { padding: 4px 12px 12px; }
+.ag .rep { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.ag .rep .nm { min-width: 0; overflow-wrap: anywhere; }
+/* KPIの金額(9桁でも2列のまま収まるよう、少し小さくして折り返しも許す) */
+.ag .kpi { min-width: 0; }
+.ag .kpi b { font-size: 18px; overflow-wrap: anywhere; }
+.ag .notice .acts { margin-top: 8px; }
+.ag details.log { margin-top: 10px; }
+.ag details.log > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--ink-soft); font-weight: 700; }
+.ag .dl dd .chip { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } .toast { transition: none; } }

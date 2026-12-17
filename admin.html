@@ -23,7 +23,10 @@
   var dlg = document.getElementById('dlg');
   var STATUSES = ['施工前', '完工', '請求中', '完了'];
   function statusCls(s) { return s === '完了' ? 'ok' : (s === '完工' ? 'accent' : (s === '請求中' ? 'warn' : '')); }
-  var state = { projects: [], companies: [], submissions: [], tab: 'projects', filter: '' };
+  var state = { projects: [], companies: [], submissions: [], tab: 'projects', filter: '',
+    agencies: [], orders: [], reps: [], agErr: null, agFilter: '', orFilter: '要対応' };
+  var TABS = ['projects', 'submissions', 'companies', 'agencies', 'orders'];
+  (function () { var h = location.hash.replace('#', ''); if (TABS.indexOf(h) >= 0) state.tab = h; })(); // home.html から admin.html#orders のように開ける
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -108,8 +111,17 @@
   }
 
   // ---- 読み込み ----
+  // 代理店・発注のデータ。失敗しても(=DBの準備前でも)既存のタブは使えるように、エラーは state.agErr に入れるだけ
+  function loadAgency() {
+    return Promise.all([sb.rpc('kj_admin_agencies'), sb.rpc('kj_admin_agency_orders'), sb.rpc('kj_admin_sales_reps')]).then(function (rs) {
+      var bad = rs[0].error || rs[1].error || rs[2].error;
+      if (bad) { state.agErr = bad; return; }
+      state.agErr = null;
+      state.agencies = rs[0].data || []; state.orders = rs[1].data || []; state.reps = rs[2].data || [];
+    }, function (e) { state.agErr = e || { message: 'error' }; });
+  }
   function loadAll() {
-    return Promise.all([sb.rpc('kj_admin_projects'), sb.rpc('kj_admin_companies'), sb.rpc('kj_admin_submissions')]).then(function (rs) {
+    return Promise.all([sb.rpc('kj_admin_projects'), sb.rpc('kj_admin_companies'), sb.rpc('kj_admin_submissions'), loadAgency()]).then(function (rs) {
       var bad = rs[0].error || rs[1].error || rs[2].error;
       if (bad) { var e = new Error(bad.message); e.code = bad.code; throw e; }
       state.projects = rs[0].data || []; state.companies = rs[1].data || []; state.submissions = rs[2].data || [];
@@ -133,18 +145,28 @@
   // ---- 画面全体 ----
   function render() {
     app.innerHTML =
-      '<div class="top"><div class="brand">施工管理 管理画面<small>株式会社メディコム</small></div>' +
-      '<div class="who"><button class="btn ghost small" id="out" type="button">ログアウト</button></div></div>' +
+      '<div class="top withnav"><div class="brand">施工管理 管理画面<small>株式会社メディコム</small></div>' +
+      '<div class="topnav"><a class="btn ghost small" href="home.html">ホーム</a><button class="btn ghost small" id="out" type="button">ログアウト</button></div></div>' +
       '<div class="tabs" role="tablist">' +
       '<button class="tab" role="tab" id="t-projects" aria-selected="' + (state.tab === 'projects') + '" data-tab="projects">案件</button>' +
       '<button class="tab" role="tab" id="t-submissions" aria-selected="' + (state.tab === 'submissions') + '" data-tab="submissions">営業登録' + (pendingCount() ? '(' + pendingCount() + ')' : '') + '</button>' +
-      '<button class="tab" role="tab" id="t-companies" aria-selected="' + (state.tab === 'companies') + '" data-tab="companies">請負会社のアカウント</button></div>' +
+      '<button class="tab" role="tab" id="t-companies" aria-selected="' + (state.tab === 'companies') + '" data-tab="companies">請負会社のアカウント</button>' +
+      '<button class="tab" role="tab" id="t-agencies" aria-selected="' + (state.tab === 'agencies') + '" data-tab="agencies">代理店' + (agReviewCount() ? '(' + agReviewCount() + ')' : '') + '</button>' +
+      '<button class="tab" role="tab" id="t-orders" aria-selected="' + (state.tab === 'orders') + '" data-tab="orders">発注' + (orderTodoCount() ? '(' + orderTodoCount() + ')' : '') + '</button></div>' +
       '<div id="body"></div>';
     document.getElementById('out').addEventListener('click', function () { sb.auth.signOut().then(function () { viewLogin(); }); });
     Array.prototype.forEach.call(app.querySelectorAll('.tab'), function (t) {
-      t.addEventListener('click', function () { state.tab = t.getAttribute('data-tab'); render(); });
+      t.addEventListener('click', function () {
+        state.tab = t.getAttribute('data-tab'); render();
+      });
     });
-    if (state.tab === 'projects') renderProjects(); else if (state.tab === 'submissions') renderSubmissions(); else renderCompanies();
+    if (location.hash !== '#' + state.tab && (location.hash || state.tab !== 'projects')) {
+      try { history.replaceState(null, '', '#' + state.tab); } catch (e) {}
+    }
+    var sel = app.querySelector('.tab[aria-selected=true]');
+    if (sel && sel.scrollIntoView && state.tab !== 'projects') { try { sel.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
+    if (state.tab === 'projects') renderProjects(); else if (state.tab === 'submissions') renderSubmissions();
+    else if (state.tab === 'agencies') renderAgencies(); else if (state.tab === 'orders') renderOrders(); else renderCompanies();
   }
 
   // ---- 営業マンが登録した案件(未確認 → 店主が確定) ----
@@ -431,6 +453,557 @@
         if (r.error) { toast('変更できませんでした', true); return; }
         toast(to ? '有効に戻しました' : '無効にしました');
         loadAll().then(render);
+      });
+    });
+  }
+
+  // =====================================================================
+  // 代理店・発注(DB: migrations/001〜003。kj_admin_* はすべてDB側で is_owner() を確認)
+  // =====================================================================
+  var AG_STATUSES = ['審査中', '有効', '停止', '却下', '取引終了'];
+  var FLOOR = 1000000; // 承認ラインの目安(実際の判定は発注時点の値でDBが行う)
+  var STEP_DATE = { '入金確認': '入金確認日', 'メーカー発注': 'メーカー発注日', '直送': '出荷日', '設置完了報告': '設置完了報告日', '保証登録': '保証登録日' };
+  function agStatusCls(s) { return s === '有効' ? 'ok' : (s === '審査中' ? 'warn' : (s === '停止' || s === '却下' ? 'bad' : '')); }
+  function orStatusCls(s) {
+    return s === '保証登録' ? 'ok' : (s === 'キャンセル' || s === '返金' ? 'bad' : (s === '発注受付' || s === '入金確認' ? 'warn' : 'accent'));
+  }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function days(n) { return n == null ? '' : (Number(n) <= 0 ? '今日' : n + '日'); }
+  function errMsg(e, fb) {
+    if (e && e.code === '42501') return '権限がありません(店主のアカウントでログインしてください)';
+    return e && e.code === 'P0001' && e.message && e.message !== 'DUP_PHONE' ? e.message : fb;
+  }
+  function byId(list, id) { return list.filter(function (x) { return x.id === id; })[0]; }
+  function each(sel, fn) { Array.prototype.forEach.call(app.querySelectorAll(sel), fn); }
+  function reloadAg() { return loadAgency().then(render); }
+
+  function agReviewCount() { return (state.agencies || []).filter(function (a) { return a.status === '審査中'; }).length; }
+  function apprPending(o) { return !!(o.approval && o.approval.status === '申請中'); }
+  function waitPay(o) { return o.status === '発注受付' && o.payment_terms === '前金'; }
+  function waitMaker(o) { return o.next_status === 'メーカー発注' && !o.next_blocker; }
+  function isTodo(o) { return apprPending(o) || waitPay(o) || waitMaker(o); }
+  function orderTodoCount() { return (state.orders || []).filter(isTodo).length; }
+  var OR_FILTERS = [
+    ['要対応', isTodo], ['承認待ち', apprPending], ['入金待ち', waitPay], ['メーカー発注待ち', waitMaker],
+    ['出荷・設置待ち', function (o) { return o.status === 'メーカー発注' || o.status === '直送'; }],
+    ['保証登録待ち', function (o) { return o.status === '設置完了報告'; }],
+    ['終了', function (o) { return o.status === '保証登録' || o.status === 'キャンセル' || o.status === '返金'; }],
+    ['すべて', function () { return true; }]
+  ];
+
+  function agErrHtml() {
+    var e = state.agErr || {};
+    return '<div class="notice bad">代理店・発注のデータを読み込めませんでした。データベースの準備(migrations/001〜003 の実行)がまだの可能性があります。' +
+      (e.message ? '<br><span class="small">(' + esc(e.message) + ')</span>' : '') + '</div>' +
+      '<button class="btn" id="agretry" type="button">もう一度読み込む</button>';
+  }
+  function showAgErr() {
+    document.getElementById('body').innerHTML = '<div class="ag">' + agErrHtml() + '</div>';
+    document.getElementById('agretry').addEventListener('click', function () { this.disabled = true; reloadAg(); });
+  }
+  function repOptions(cur) {
+    return '<option value="">未設定</option>' + state.reps.filter(function (r) { return r.active || r.id === cur; }).map(function (r) {
+      return '<option value="' + esc(r.id) + '"' + (r.id === cur ? ' selected' : '') + '>' + esc(r.name) + (r.active ? '' : '(無効)') + '</option>';
+    }).join('');
+  }
+  // 確認ダイアログ(メモ欄つき)。ok(memo, btn) を呼ぶ
+  function confirmDialog(title, bodyHtml, okLabel, okCls, memoLabel, memoRequired, ok) {
+    openDialog('<form id="xf" class="dlg ag" novalidate><h2>' + esc(title) + '</h2>' + bodyHtml +
+      (memoLabel ? '<label class="field"><span>' + esc(memoLabel) + (memoRequired ? ' *' : '') + '</span><textarea name="memo" rows="3"></textarea></label>' : '') +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn ' + okCls + '" type="submit" id="s">' + esc(okLabel) + '</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('xf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var memo = memoLabel ? ev.target.elements.memo.value.trim() : '';
+      if (memoRequired && !memo) { toast(memoLabel + 'を入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      ok(memo, s);
+    });
+  }
+  // rpc の結果を共通処理(成功で閉じて再読み込み)
+  function done(r, okMsg, fb, btn) {
+    if (r.error) { if (btn) btn.disabled = false; toast(errMsg(r.error, fb), true); return false; }
+    closeDialog(); toast(okMsg); reloadAg(); return true;
+  }
+
+  // ---- 代理店 ----
+  function renderAgencies() {
+    if (state.agErr) { showAgErr(); return; }
+    var all = state.agencies || [];
+    var list = all.filter(function (a) { return !state.agFilter || a.status === state.agFilter; });
+    var cnt = function (s) { return all.filter(function (a) { return a.status === s; }).length; };
+    var html = '<div class="ag"><p class="muted" style="margin-top:0">代理店(他社)の台帳です。発注の登録は「有効」の代理店だけできます。初めて「有効」にした時に代理店コードが発行されます。</p>' +
+      '<div class="row between" style="margin-bottom:12px;align-items:flex-end"><label class="field" style="margin:0;flex:1 1 180px"><span class="small muted">状態で絞り込む</span>' +
+      '<select id="agflt"><option value="">すべて(' + all.length + ')</option>' +
+      AG_STATUSES.map(function (s) { return '<option value="' + s + '"' + (state.agFilter === s ? ' selected' : '') + '>' + s + '(' + cnt(s) + ')</option>'; }).join('') + '</select></label>' +
+      '<div class="row" style="flex:1 1 auto;justify-content:flex-end"><button class="btn ghost" id="reps" type="button">営業担当</button><button class="btn primary" id="newa" type="button">＋ 代理店を追加</button></div></div>';
+    if (!list.length) html += '<div class="card"><p style="margin:0">' + (all.length ? '該当する代理店はありません。' : 'まだ代理店が登録されていません。') + '</p></div>';
+    html += '<div class="cards">';
+    list.forEach(function (a) {
+      var contact = [a.address, a.phone, a.email].filter(Boolean).map(esc).join(' / ');
+      html += '<article class="card" data-aid="' + esc(a.id) + '">' +
+        '<div class="hd"><div class="name">' + esc(a.name) + (a.code ? ' <span class="small muted">' + esc(a.code) + '</span>' : '') + '</div><span class="chip ' + agStatusCls(a.status) + '">' + esc(a.status) + '</span></div>' +
+        (contact ? '<div class="small muted" style="overflow-wrap:anywhere">' + contact + '</div>' : '') +
+        '<dl class="dl"><dt>担当営業</dt><dd>' + esc(a.rep_name || '未設定') + '</dd>' +
+        '<dt>卸単価</dt><dd class="money">' + (a.current_price == null ? '未設定' : yen(a.current_price)) + '</dd>' +
+        '<dt>支払条件</dt><dd>' + esc(a.payment_terms) + '</dd>' +
+        (a.payment_terms === '売掛' ? '<dt>与信枠</dt><dd class="money">' + (a.credit_limit == null ? '未設定' : yen(a.credit_limit)) + '</dd>' : '') +
+        '<dt>未入金残高</dt><dd class="money">' + yen(a.outstanding || 0) + '</dd>' +
+        '<dt>累計発注</dt><dd>' + (a.total_units || 0) + '台</dd>' +
+        '<dt>最終発注日</dt><dd>' + dt(a.last_order_date) + '</dd>' +
+        '<dt>先方担当</dt><dd>' + esc([a.contact_name, a.contact_phone].filter(Boolean).join(' ') || '—') + '</dd>' +
+        '<dt>自社施工</dt><dd>' + (a.can_install === true ? 'できる' : (a.can_install === false ? 'できない' : '未確認')) + '</dd>' +
+        (a.sales_area ? '<dt>営業エリア</dt><dd>' + esc(a.sales_area) + '</dd>' : '') + '</dl>' +
+        (a.credit_over ? '<div class="notice bad">未入金残高が与信枠を超えています</div>' : '') +
+        (a.current_price != null && a.current_price < FLOOR ? '<div class="notice warn">卸単価が100万円未満です。発注のたびに承認が必要です</div>' : '') +
+        (a.note ? '<div class="small" style="overflow-wrap:anywhere">メモ: ' + esc(a.note) + '</div>' : '') +
+        '<div class="acts">' +
+        (a.status === '審査中' ? '<button class="btn small primary" data-act="ok" type="button">有効にする</button><button class="btn small danger" data-act="ng" type="button">却下</button>' : '') +
+        (a.status === '有効' ? '<button class="btn small primary" data-act="order" type="button">発注を登録</button>' : '') +
+        '<button class="btn small" data-act="price" type="button">卸単価</button>' +
+        '<button class="btn small" data-act="edit" type="button">編集</button></div></article>';
+    });
+    html += '</div></div>';
+    document.getElementById('body').innerHTML = html;
+    document.getElementById('agflt').addEventListener('change', function (e) { state.agFilter = e.target.value; renderAgencies(); });
+    document.getElementById('newa').addEventListener('click', function () { editAgency(null); });
+    document.getElementById('reps').addEventListener('click', function () { repsDialog(null); });
+    each('article[data-aid]', function (el) {
+      var id = el.getAttribute('data-aid'), on = function (act, fn) { var b = el.querySelector('[data-act=' + act + ']'); if (b) b.addEventListener('click', fn); };
+      on('edit', function () { editAgency(id); });
+      on('price', function () { priceDialog(id); });
+      on('order', function () { newOrder(id); });
+      on('ok', function () { setAgencyStatus(id, '有効'); });
+      on('ng', function () { setAgencyStatus(id, '却下'); });
+    });
+  }
+  function agencyPayload(a) {
+    var s = function (v) { return v == null ? '' : String(v); };
+    return { id: a.id, name: s(a.name), name_kana: s(a.name_kana), representative: s(a.representative), postal_code: s(a.postal_code),
+      address: s(a.address), phone: s(a.phone), email: s(a.email), contact_name: s(a.contact_name), contact_phone: s(a.contact_phone),
+      contact_email: s(a.contact_email), sales_area: s(a.sales_area), can_install: s(a.can_install), rep_id: s(a.rep_id),
+      payment_terms: s(a.payment_terms), credit_limit: s(a.credit_limit), status: s(a.status), note: s(a.note) };
+  }
+  function setAgencyStatus(id, to) {
+    var a = byId(state.agencies, id); if (!a) return;
+    confirmDialog(to === '有効' ? '代理店を有効にする' : '申請を却下する',
+      '<p>' + esc(a.name) + ' を「' + esc(to) + '」にします。' + (to === '有効' && !a.code ? '代理店コードが発行されます。' : '') + '</p>',
+      to === '有効' ? '有効にする' : '却下する', to === '有効' ? 'primary' : 'danger', null, false, function (memo, btn) {
+        var p = agencyPayload(a); p.status = to; p.allow_duplicate = true;
+        sb.rpc('kj_admin_save_agency', { p: p }).then(function (r) {
+          done(r, to === '有効' ? '有効にしました' + (r.data && r.data.code ? '(代理店コード ' + r.data.code + ')' : '') : '却下しました', '変更できませんでした', btn);
+        });
+      });
+  }
+  function editAgency(id) {
+    var a = id ? byId(state.agencies, id) : null, isNew = !a; a = a || { status: '有効', payment_terms: '前金' };
+    var v = function (k) { return esc(a[k] == null ? '' : a[k]); };
+    var inp = function (k, label, extra) { return '<label class="field"><span>' + label + '</span><input type="text" name="' + k + '" value="' + v(k) + '"' + (extra || '') + '></label>'; };
+    var ci = a.can_install == null ? '' : String(a.can_install);
+    openDialog('<form id="af" class="dlg ag" novalidate><h2>' + (isNew ? '代理店を追加' : '代理店を編集') + '</h2>' +
+      inp('name', '会社名 *', ' required') +
+      '<div class="grid2">' + inp('name_kana', 'フリガナ') + inp('representative', '代表者') + '</div>' +
+      '<div class="grid2">' + inp('postal_code', '郵便番号', ' inputmode="numeric"') + inp('phone', '電話番号', ' inputmode="tel"') + '</div>' +
+      inp('address', '住所') + inp('email', 'メールアドレス', ' inputmode="email" autocapitalize="none"') +
+      '<div class="grid2">' + inp('contact_name', '先方の担当者') + inp('contact_phone', '担当者の携帯', ' inputmode="tel"') + '</div>' +
+      inp('contact_email', '担当者のメール', ' inputmode="email" autocapitalize="none"') +
+      '<div class="grid2">' + inp('sales_area', '営業エリア') +
+      '<label class="field"><span>自社施工</span><select name="can_install"><option value=""' + (ci === '' ? ' selected' : '') + '>未確認</option><option value="true"' + (ci === 'true' ? ' selected' : '') + '>できる</option><option value="false"' + (ci === 'false' ? ' selected' : '') + '>できない</option></select></label></div>' +
+      '<div class="grid2"><label class="field"><span>担当営業マン</span><select name="rep_id">' + repOptions(a.rep_id) + '</select></label>' +
+      '<label class="field"><span>状態</span><select name="status">' + AG_STATUSES.map(function (s) { return '<option' + (a.status === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
+      '<div class="grid2"><label class="field"><span>支払条件</span><select name="payment_terms"><option' + (a.payment_terms === '前金' ? ' selected' : '') + '>前金</option><option' + (a.payment_terms === '売掛' ? ' selected' : '') + '>売掛</option></select></label>' +
+      '<label class="field"><span>与信枠(売掛・税込・円)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="credit_limit" value="' + v('credit_limit') + '"></label></div>' +
+      (isNew ? '<label class="field"><span>卸単価(1台・税別・円)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="unit_price" value="1000000"></label>' +
+        '<p class="small muted" style="margin-top:-6px">後から「卸単価」で適用開始日つきで変えられます。100万円未満は発注ごとに承認が必要です。</p>' : '') +
+      '<label class="field"><span>メモ</span><textarea name="note" rows="3">' + v('note') + '</textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">保存する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('af').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, g = function (n) { return f.elements[n] ? f.elements[n].value.trim() : ''; };
+      if (!g('name')) { toast('会社名を入力してください', true); return; }
+      var p = { id: isNew ? '' : a.id };
+      ['name', 'name_kana', 'representative', 'postal_code', 'address', 'phone', 'email', 'contact_name', 'contact_phone', 'contact_email',
+        'sales_area', 'can_install', 'rep_id', 'status', 'payment_terms', 'note'].forEach(function (k) { p[k] = g(k); });
+      p.credit_limit = num(g('credit_limit'));
+      if (isNew) { p.unit_price = num(g('unit_price')); if (p.unit_price !== '' && Number(p.unit_price) <= 0) { toast('卸単価は1円以上にしてください', true); return; } }
+      var s = document.getElementById('s'); s.disabled = true;
+      var send = function (allowDup) {
+        p.allow_duplicate = allowDup;
+        sb.rpc('kj_admin_save_agency', { p: p }).then(function (r) {
+          if (r.error && r.error.message === 'DUP_PHONE') {
+            if (confirm('同じ電話番号の代理店がすでにあります: ' + (r.error.details || '') + '\n重複を承知で保存しますか?')) { send(true); return; }
+            s.disabled = false; return;
+          }
+          done(r, '保存しました' + (r.data && r.data.code && (isNew || !a.code) ? '(代理店コード ' + r.data.code + ')' : ''), '保存できませんでした', s);
+        });
+      };
+      send(false);
+    });
+  }
+  function priceDialog(id) {
+    var a = byId(state.agencies, id); if (!a) return;
+    openDialog('<div class="dlg ag"><h2>' + esc(a.name) + ' の卸単価</h2><p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p></div>');
+    sb.rpc('kj_admin_agency_prices', { p_agency_id: id }).then(function (r) {
+      var rows = r.data || [];
+      openDialog('<form id="prf" class="dlg ag" novalidate><h2>' + esc(a.name) + ' の卸単価</h2>' +
+        '<p class="small muted">変更は適用開始日つきで履歴に残ります。すでに登録した発注の単価・取り分は変わりません。</p>' +
+        (r.error ? '<div class="notice bad">履歴を読み込めませんでした</div>' : (rows.length ?
+          '<table class="hist"><thead><tr><th>適用開始日</th><th class="num">卸単価</th><th>メモ</th></tr></thead><tbody>' +
+          rows.map(function (x) { return '<tr><td>' + dt(x.effective_from) + '</td><td class="num">' + yen(x.unit_price) + '</td><td class="memo">' + esc(x.note || '') + '</td></tr>'; }).join('') +
+          '</tbody></table>' : '<p>まだ卸単価が登録されていません。</p>')) +
+        '<h2 style="margin-top:16px">卸単価を変更する</h2>' +
+        '<div class="grid2"><label class="field"><span>卸単価(1台・税別・円) *</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="price" value=""></label>' +
+        '<label class="field"><span>適用開始日 *</span><input type="date" name="from" value="' + today() + '"></label></div>' +
+        '<label class="field"><span>メモ</span><input type="text" name="note" value=""></label>' +
+        '<div class="actions"><button class="btn ghost" type="button" id="c">閉じる</button><button class="btn primary" type="submit" id="s">変更する</button></div></form>');
+      document.getElementById('c').addEventListener('click', closeDialog);
+      document.getElementById('prf').addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var f = ev.target, price = num(f.elements.price.value), from = f.elements.from.value;
+        if (price === '' || Number(price) <= 0) { toast('卸単価を入力してください', true); return; }
+        if (!from) { toast('適用開始日を入力してください', true); return; }
+        if (Number(price) < FLOOR && !confirm('100万円未満の卸単価です。この代理店の発注は毎回承認が必要になります。変更しますか?')) return;
+        var s = document.getElementById('s'); s.disabled = true;
+        sb.rpc('kj_admin_set_agency_price', { p_agency_id: id, p_unit_price: Number(price), p_effective_from: from, p_note: f.elements.note.value.trim() || null })
+          .then(function (res) { done(res, '卸単価を変更しました', '変更できませんでした', s); });
+      });
+    });
+  }
+  function repsDialog(editId) {
+    var r0 = editId ? byId(state.reps, editId) || {} : {};
+    var v = function (k) { return esc(r0[k] == null ? '' : r0[k]); };
+    openDialog('<form id="rf" class="dlg ag" novalidate><h2>営業担当</h2>' +
+      '<p class="small muted">代理店の担当営業マンです。発注の取り分はこの担当に集計されます。削除はできないため、辞めた人は「無効」にします。</p>' +
+      (state.reps.length ? state.reps.map(function (r) {
+        return '<div class="rep"><div class="nm"><b>' + esc(r.name) + '</b> <span class="chip">' + esc(r.kind) + '</span>' + (r.active ? '' : ' <span class="chip bad">無効</span>') + '</div>' +
+          '<button class="btn small ghost" type="button" data-rid="' + esc(r.id) + '">編集</button></div>';
+      }).join('') : '<p>まだ登録がありません。</p>') +
+      '<h2 style="margin-top:16px">' + (editId ? esc(r0.name) + ' を編集' : '営業担当を追加') + '</h2>' +
+      '<div class="grid2"><label class="field"><span>名前 *</span><input type="text" name="name" value="' + v('name') + '"></label>' +
+      '<label class="field"><span>区分</span><select name="kind"><option' + (r0.kind !== '営業パートナー' ? ' selected' : '') + '>自社</option><option' + (r0.kind === '営業パートナー' ? ' selected' : '') + '>営業パートナー</option></select></label></div>' +
+      '<div class="grid2"><label class="field"><span>電話</span><input type="text" inputmode="tel" name="phone" value="' + v('phone') + '"></label>' +
+      '<label class="field"><span>メール</span><input type="text" inputmode="email" autocapitalize="none" name="email" value="' + v('email') + '"></label></div>' +
+      '<label class="field"><span>公式LINEのURL</span><input type="text" inputmode="url" autocapitalize="none" name="line_url" value="' + v('line_url') + '"></label>' +
+      '<div class="grid2"><label class="field"><span>状態</span><select name="active"><option value="true"' + (r0.active !== false ? ' selected' : '') + '>有効</option><option value="false"' + (r0.active === false ? ' selected' : '') + '>無効</option></select></label>' +
+      '<label class="field"><span>メモ</span><input type="text" name="note" value="' + v('note') + '"></label></div>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">閉じる</button>' + (editId ? '<button class="btn ghost" type="button" id="nw">新しく追加する</button>' : '') +
+      '<button class="btn primary" type="submit" id="s">' + (editId ? '保存する' : '追加する') + '</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    var nw = document.getElementById('nw'); if (nw) nw.addEventListener('click', function () { repsDialog(null); });
+    Array.prototype.forEach.call(dlg.querySelectorAll('[data-rid]'), function (b) { b.addEventListener('click', function () { repsDialog(b.getAttribute('data-rid')); }); });
+    document.getElementById('rf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, g = function (n) { return f.elements[n].value.trim(); };
+      if (!g('name')) { toast('名前を入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_save_sales_rep', { p: { id: editId || '', name: g('name'), kind: g('kind'), phone: g('phone'), email: g('email'), line_url: g('line_url'), active: g('active') === 'true', note: g('note') } })
+        .then(function (r) {
+          if (r.error) { s.disabled = false; toast(errMsg(r.error, '保存できませんでした'), true); return; }
+          toast('保存しました'); loadAgency().then(function () { render(); repsDialog(null); });
+        });
+    });
+  }
+
+  // ---- 発注 ----
+  function renderOrders() {
+    if (state.agErr) { showAgErr(); return; }
+    var all = state.orders || [], f = OR_FILTERS.filter(function (x) { return x[0] === state.orFilter; })[0] || OR_FILTERS[0];
+    var list = all.filter(f[1]);
+    var ym = today().slice(0, 7), mUnits = 0, mGross = 0, mShare = 0, outstanding = 0;
+    all.forEach(function (o) {
+      if (o.status === 'キャンセル' || o.status === '返金') return;
+      if (String(o.order_date).slice(0, 7) === ym) { mUnits += o.quantity; mGross += Number(o.gross || 0); mShare += Number(o.share || 0); }
+    });
+    (state.agencies || []).forEach(function (a) { outstanding += Number(a.outstanding || 0); });
+    var html = '<div class="ag">' +
+      '<div class="kpis"><div class="kpi"><span>今月の発注台数</span><b>' + mUnits + '台</b></div>' +
+      '<div class="kpi"><span>今月の粗利</span><b class="money">' + yen(mGross) + '</b></div>' +
+      '<div class="kpi"><span>今月の取り分</span><b class="money">' + yen(mShare) + '</b></div>' +
+      '<div class="kpi"><span>取り分控除後の利益</span><b class="money">' + yen(mGross - mShare) + '</b></div>' +
+      '<div class="kpi"><span>未入金残高(税込)</span><b class="money">' + yen(outstanding) + '</b></div></div>' +
+      '<div class="kpis" role="group" aria-label="発注の絞り込み">' + OR_FILTERS.map(function (x) {
+        return '<button class="kpi" type="button" data-f="' + esc(x[0]) + '" aria-pressed="' + (x === f) + '"><span>' + esc(x[0]) + '</span><b>' + all.filter(x[1]).length + '件</b></button>';
+      }).join('') + '</div>' +
+      '<div class="row between" style="margin-bottom:12px"><p class="muted" style="margin:0;flex:1 1 220px">粗利 = 台数 ×(卸単価 − 仕入値)、取り分 = 台数 ×(卸単価 − 基準価格)。どちらも発注時点の値で固定です。</p>' +
+      '<button class="btn primary" id="newo" type="button">＋ 発注を登録</button></div>';
+    if (!list.length) html += '<div class="card"><p style="margin:0">' + (all.length ? '「' + esc(f[0]) + '」の発注はありません。' : 'まだ発注が登録されていません。') + '</p></div>';
+    html += '<div class="cards">';
+    list.forEach(function (o) { html += orderCard(o); });
+    html += '</div></div>';
+    document.getElementById('body').innerHTML = html;
+    each('button[data-f]', function (b) { b.addEventListener('click', function () { state.orFilter = b.getAttribute('data-f'); renderOrders(); }); });
+    document.getElementById('newo').addEventListener('click', function () { newOrder(null); });
+    each('article[data-oid]', function (el) {
+      var id = el.getAttribute('data-oid'), o = byId(state.orders, id);
+      var on = function (act, fn) { var b = el.querySelector('[data-act="' + act + '"]'); if (b) b.addEventListener('click', fn); };
+      on('next', function () { advanceOrder(o, o.next_status); });
+      on('pay', function () { paymentDialog(o); });
+      on('units', function () { unitsDialog(o.id, null); });
+      on('share', function () { shareDialog(o); });
+      on('edit', function () { editOrder(o); });
+      on('cancel', function () { cancelOrder(o); });
+      on('refund', function () { refundOrder(o); });
+      on('appr', function () { decideApproval(o, '承認'); });
+      on('rej', function () { decideApproval(o, '却下'); });
+    });
+  }
+  function orderCard(o) {
+    var ag = byId(state.agencies, o.agency_id) || {};
+    var paid = Number(o.paid_amount || 0), incl = Number(o.amount_incl || 0), ap = o.approval;
+    var payChip = paid <= 0 ? '<span class="chip warn">未入金</span>' : (paid < incl ? '<span class="chip warn">一部入金</span>' : '<span class="chip ok">入金済</span>');
+    var ended = o.status === 'キャンセル' || o.status === '返金';
+    var units = o.units || [], filled = units.filter(function (u) { return u.serial_no && u.install_address && u.installed_date; }).length;
+    var h = '<article class="card" data-oid="' + esc(o.id) + '">' +
+      '<div class="hd"><div class="name">' + esc(o.agency_name) + '</div><span class="chip ' + orStatusCls(o.status) + '">' + esc(o.status) + '</span></div>' +
+      '<div class="small muted">No.' + esc(o.order_no) + (o.agency_code ? '・' + esc(o.agency_code) : '') + (ended || o.status === '保証登録' ? '' : '・この状態で' + days(o.days_in_status)) + '</div>' +
+      '<dl class="dl"><dt>発注日</dt><dd>' + dt(o.order_date) + '</dd>' +
+      '<dt>台数</dt><dd>' + o.quantity + '台</dd>' +
+      '<dt>卸単価</dt><dd class="money">' + yen(o.unit_price) + '</dd>' +
+      '<dt>金額(税別)</dt><dd class="money">' + yen(o.amount) + '</dd>' +
+      '<dt>金額(税込)</dt><dd class="money">' + yen(incl) + '</dd>' +
+      '<dt>入金</dt><dd class="money">' + yen(paid) + ' ' + payChip + (o.paid_date ? '<br><span class="small muted">' + dt(o.paid_date) + '</span>' : '') + '</dd>' +
+      '<dt>支払条件</dt><dd>' + esc(o.payment_terms) + '</dd>' +
+      '<dt>担当営業</dt><dd>' + esc(o.rep_name || '—') + '</dd>' +
+      '<dt>取り分</dt><dd class="money">' + yen(o.share) + (o.share_adjust != null ? ' <span class="chip accent">手動</span>' : '') + '</dd>' +
+      '<dt>粗利</dt><dd class="money">' + yen(o.gross) + '</dd>' +
+      (o.maker_order_date ? '<dt>メーカー発注日</dt><dd>' + dt(o.maker_order_date) + '</dd>' : '') +
+      (o.shipped_date ? '<dt>出荷日</dt><dd>' + dt(o.shipped_date) + '</dd>' : '') +
+      (o.installed_report_date ? '<dt>設置完了報告</dt><dd>' + dt(o.installed_report_date) + '</dd>' : '') +
+      (o.warranty_date ? '<dt>保証登録日</dt><dd>' + dt(o.warranty_date) + '</dd>' : '') +
+      (o.canceled_date ? '<dt>キャンセル日</dt><dd>' + dt(o.canceled_date) + '</dd>' : '') +
+      (o.refunded_date ? '<dt>返金</dt><dd class="money">' + yen(o.refund_amount) + '<br><span class="small muted">' + dt(o.refunded_date) + '</span></dd>' : '') +
+      '<dt>台ごとの情報</dt><dd>' + filled + ' / ' + units.length + '台 入力済</dd></dl>';
+    if (o.cancel_reason) h += '<div class="small" style="overflow-wrap:anywhere">キャンセル理由: ' + esc(o.cancel_reason) + '</div>';
+    if (o.share_note) h += '<div class="small" style="overflow-wrap:anywhere">取り分メモ: ' + esc(o.share_note) + '</div>';
+    if (o.note) h += '<div class="small" style="overflow-wrap:anywhere">メモ: ' + esc(o.note) + '</div>';
+    if (ap && ap.status === '申請中') {
+      h += '<div class="notice warn">卸単価 ' + yen(o.unit_price) + ' が ' + yen(o.approval_floor) + ' 未満のため承認待ちです(' + days(ap.days_waiting) + (Number(ap.days_waiting) > 0 ? '経過' : '') + ')。承認するまでメーカー発注に進めません。' +
+        '<div class="acts"><button class="btn small primary" data-act="appr" type="button">承認する</button><button class="btn small danger" data-act="rej" type="button">却下する</button></div></div>';
+    } else if (ap && ap.status === '却下' && !o.price_ok && !ended) {
+      h += '<div class="notice bad">卸単価の承認を却下しました' + (ap.comment ? '(' + esc(ap.comment) + ')' : '') + '。卸単価を修正するか、キャンセルしてください。</div>';
+    } else if (ap && ap.status === '承認') {
+      h += '<div class="small muted">卸単価は承認済み(' + dt(String(ap.decided_at || '').slice(0, 10)) + ')</div>';
+    }
+    if (ag.credit_over && !ended) h += '<div class="notice bad">この代理店の未入金残高が与信枠を超えています</div>';
+    if (o.next_status && o.next_blocker && !(ap && ap.status === '申請中')) h += '<div class="notice warn">次の「' + esc(o.next_status) + '」に進めない理由: ' + esc(o.next_blocker) + '</div>';
+    h += '<div class="acts">';
+    if (o.next_status) h += '<button class="btn small primary" data-act="next" type="button"' + (o.next_blocker ? ' disabled' : '') + '>' + esc(o.next_status === '入金確認' ? '入金確認済みにする' : '「' + o.next_status + '」に進める') + '</button>';
+    if (o.status !== '返金') h += '<button class="btn small" data-act="pay" type="button">入金を記録</button>';
+    h += '<button class="btn small" data-act="units" type="button">台ごとの情報</button>';
+    if (!ended) h += '<button class="btn small" data-act="share" type="button">取り分</button><button class="btn small" data-act="edit" type="button">編集</button>';
+    if (['発注受付', '入金確認', 'メーカー発注'].indexOf(o.status) >= 0) h += '<button class="btn small danger" data-act="cancel" type="button">キャンセル</button>';
+    if (o.status === 'キャンセル' && paid > 0) h += '<button class="btn small danger" data-act="refund" type="button">返金を記録</button>';
+    h += '</div>';
+    var ev = o.events || [];
+    if (ev.length) {
+      h += '<details class="log"><summary>経緯(' + ev.length + '件)</summary><table class="hist"><tbody>' + ev.map(function (e) {
+        var what = e.from_status === e.to_status ? '' : (e.from_status ? esc(e.from_status) + ' → ' : '') + esc(e.to_status);
+        return '<tr><td style="white-space:nowrap">' + dt(e.event_date || String(e.created_at).slice(0, 10)) + '</td><td class="memo">' + what + (what && e.note ? '<br>' : '') + esc(e.note || '') + '</td></tr>';
+      }).join('') + '</tbody></table></details>';
+    }
+    return h + '</article>';
+  }
+  function newOrder(agencyId) {
+    var ags = (state.agencies || []).filter(function (a) { return a.status === '有効'; });
+    if (!ags.length) {
+      openDialog('<div class="dlg ag"><h2>発注を登録</h2><p>状態が「有効」の代理店がありません。先に代理店タブで代理店を登録・有効にしてください。</p><div class="actions"><button class="btn primary" id="c" type="button">閉じる</button></div></div>');
+      document.getElementById('c').addEventListener('click', closeDialog); return;
+    }
+    openDialog('<form id="of" class="dlg ag" novalidate><h2>発注を登録</h2>' +
+      '<label class="field"><span>代理店 *</span><select name="agency_id"><option value="">選んでください</option>' + ags.map(function (a) {
+        return '<option value="' + esc(a.id) + '"' + (a.id === agencyId ? ' selected' : '') + '>' + esc(a.name) + (a.code ? '(' + esc(a.code) + ')' : '') + '</option>';
+      }).join('') + '</select></label>' +
+      '<div class="grid2"><label class="field"><span>台数 *</span><input type="number" name="quantity" min="1" max="999" inputmode="numeric" value="1"></label>' +
+      '<label class="field"><span>発注日</span><input type="date" name="order_date" value="' + today() + '"></label></div>' +
+      '<label class="field"><span>卸単価(1台・税別・円)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="unit_price" value=""></label>' +
+      '<p class="small muted" id="ophint" style="margin-top:-6px"></p>' +
+      '<div id="oprev"></div>' +
+      '<label class="field"><span>メモ</span><textarea name="note" rows="2"></textarea></label>' +
+      '<p class="small muted">台数は登録後に変えられません(変える場合はキャンセルして登録し直します)。</p>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">登録する</button></div></form>');
+    var f = document.getElementById('of');
+    var upd = function () {
+      var a = byId(ags, f.elements.agency_id.value), q = parseInt(f.elements.quantity.value, 10) || 0;
+      var price = num(f.elements.unit_price.value) !== '' ? Number(num(f.elements.unit_price.value)) : (a && a.current_price != null ? Number(a.current_price) : null);
+      document.getElementById('ophint').textContent = a ? (a.current_price != null ? '空欄なら代理店の卸単価 ' + yen(a.current_price) + ' を使います' : 'この代理店は卸単価が未登録です。入力してください') : '';
+      var p = document.getElementById('oprev');
+      if (!a || !q || price == null) { p.innerHTML = ''; return; }
+      p.innerHTML = '<dl class="dl"><dt>金額(税別)</dt><dd class="money">' + yen(q * price) + '</dd><dt>金額(税込)</dt><dd class="money">' + yen(Math.floor(q * price * 1.1)) + '</dd>' +
+        '<dt>取り分(目安)</dt><dd class="money">' + yen(price < FLOOR ? 0 : Math.max(0, q * (price - FLOOR))) + '</dd><dt>支払条件</dt><dd>' + esc(a.payment_terms) + '</dd></dl>' +
+        (price < FLOOR ? '<div class="notice warn">卸単価が100万円未満のため承認申請が作られます。承認するまでメーカー発注に進めません。</div>' : '');
+    };
+    ['change', 'input'].forEach(function (t) { f.addEventListener(t, upd); });
+    upd();
+    document.getElementById('c').addEventListener('click', closeDialog);
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var g = function (n) { return f.elements[n].value.trim(); }, q = parseInt(g('quantity'), 10);
+      if (!g('agency_id')) { toast('代理店を選んでください', true); return; }
+      if (!(q >= 1 && q <= 999)) { toast('台数は1〜999で入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_save_agency_order', { p: { agency_id: g('agency_id'), quantity: q, unit_price: num(g('unit_price')), order_date: g('order_date'), note: g('note') } }).then(function (r) {
+        if (r.error) { s.disabled = false; toast(errMsg(r.error, '登録できませんでした'), true); return; }
+        var d = r.data || {}, warns = d.warnings || [];
+        state.tab = 'orders';
+        if (d.needs_approval || warns.length) {
+          openDialog('<div class="dlg ag"><h2>発注を登録しました(No.' + esc(d.order_no) + ')</h2>' +
+            (d.needs_approval ? '<div class="notice warn">卸単価が承認ライン未満のため、承認待ちになっています。</div>' : '') +
+            warns.map(function (w) { return '<div class="notice bad">' + esc(w) + '</div>'; }).join('') +
+            '<div class="actions"><button class="btn primary" id="c" type="button">閉じる</button></div></div>');
+          document.getElementById('c').addEventListener('click', closeDialog);
+          reloadAg();
+        } else { closeDialog(); toast('発注を登録しました(No.' + d.order_no + ')'); reloadAg(); }
+      });
+    });
+  }
+  function editOrder(o) {
+    var canPrice = o.status === '発注受付' || o.status === '入金確認';
+    openDialog('<form id="ef" class="dlg ag" novalidate><h2>発注を編集</h2><p class="small muted">No.' + esc(o.order_no) + ' / ' + esc(o.agency_name) + ' / ' + o.quantity + '台</p>' +
+      '<div class="grid2"><label class="field"><span>発注日</span><input type="date" name="order_date" value="' + esc(o.order_date) + '"></label>' +
+      '<label class="field"><span>卸単価(1台・税別・円)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="unit_price" value="' + esc(o.unit_price) + '"' + (canPrice ? '' : ' disabled') + '></label></div>' +
+      (canPrice ? '<p class="small muted" style="margin-top:-6px">卸単価を変えると、前の承認申請は取下げになり、100万円未満なら新しく承認申請が作られます。</p>' : '<p class="small muted" style="margin-top:-6px">卸単価はメーカー発注の前までしか変えられません。</p>') +
+      '<label class="field"><span>メモ</span><textarea name="note" rows="3">' + esc(o.note || '') + '</textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">保存する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('ef').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, p = { id: o.id, order_date: f.elements.order_date.value, note: f.elements.note.value.trim() };
+      if (canPrice) { var pr = num(f.elements.unit_price.value); if (pr === '' || Number(pr) <= 0) { toast('卸単価を入力してください', true); return; } p.unit_price = pr; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_save_agency_order', { p: p }).then(function (r) {
+        if (done(r, '保存しました', '保存できませんでした', s) && r.data && r.data.needs_approval) toast('保存しました。卸単価が承認待ちです');
+      });
+    });
+  }
+  function advanceOrder(o, to) {
+    openDialog('<form id="vf" class="dlg ag" novalidate><h2>「' + esc(to) + '」に進める</h2><p class="small muted">No.' + esc(o.order_no) + ' / ' + esc(o.agency_name) + ' / ' + o.quantity + '台</p>' +
+      '<label class="field"><span>' + esc(STEP_DATE[to] || '日付') + '</span><input type="date" name="date" value="' + today() + '"></label>' +
+      '<label class="field"><span>メモ</span><textarea name="memo" rows="2"></textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">進める</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('vf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_advance_agency_order', { p: { id: o.id, to: to, date: f.elements.date.value, reason: f.elements.memo.value.trim() } })
+        .then(function (r) { done(r, '「' + to + '」にしました', '進められませんでした', s); });
+    });
+  }
+  function cancelOrder(o) {
+    confirmDialog('発注をキャンセル', '<p>No.' + esc(o.order_no) + ' / ' + esc(o.agency_name) + ' / ' + o.quantity + '台 をキャンセルします。元に戻せません。' +
+      (Number(o.paid_amount) > 0 ? '入金済みの ' + yen(o.paid_amount) + ' は、キャンセル後に「返金を記録」で処理します。' : '') + '</p>' +
+      (apprPending(o) ? '<p class="small muted">承認待ちの申請は取下げになります。</p>' : ''),
+      'キャンセルする', 'danger', 'キャンセルの理由', true, function (memo, btn) {
+        sb.rpc('kj_admin_advance_agency_order', { p: { id: o.id, to: 'キャンセル', date: today(), reason: memo } })
+          .then(function (r) { done(r, 'キャンセルしました', 'キャンセルできませんでした', btn); });
+      });
+  }
+  function refundOrder(o) {
+    openDialog('<form id="rff" class="dlg ag" novalidate><h2>返金を記録</h2><p class="small muted">No.' + esc(o.order_no) + ' / 入金額 ' + yen(o.paid_amount) + '</p>' +
+      '<div class="grid2"><label class="field"><span>返金額(円) *</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="amt" value="' + esc(o.paid_amount) + '"></label>' +
+      '<label class="field"><span>返金日</span><input type="date" name="date" value="' + today() + '"></label></div>' +
+      '<label class="field"><span>メモ</span><textarea name="memo" rows="2"></textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn danger" type="submit" id="s">記録する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('rff').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, amt = num(f.elements.amt.value);
+      if (amt === '' || Number(amt) <= 0 || Number(amt) > Number(o.paid_amount)) { toast('返金額は1円以上、入金額以下で入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_advance_agency_order', { p: { id: o.id, to: '返金', date: f.elements.date.value, refund_amount: amt, reason: f.elements.memo.value.trim() } })
+        .then(function (r) { done(r, '返金を記録しました', '記録できませんでした', s); });
+    });
+  }
+  function paymentDialog(o) {
+    var paid = Number(o.paid_amount || 0);
+    openDialog('<form id="pyf" class="dlg ag" novalidate><h2>入金を記録</h2><p class="small muted">No.' + esc(o.order_no) + ' / ' + esc(o.agency_name) + '</p>' +
+      '<dl class="dl"><dt>請求額(税込)</dt><dd class="money">' + yen(o.amount_incl) + '</dd><dt>これまでの入金</dt><dd class="money">' + yen(paid) + '</dd></dl>' +
+      '<p class="small muted">一部入金のときは、<b>これまでの入金の合計額</b>を入れてください。</p>' +
+      '<div class="grid2"><label class="field"><span>入金の合計額(円) *</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="amt" value="' + esc(paid > 0 ? paid : o.amount_incl) + '"></label>' +
+      '<label class="field"><span>入金日 *</span><input type="date" name="date" value="' + esc(o.paid_date || today()) + '"></label></div>' +
+      (waitPay(o) ? '<p class="small muted">全額そろったら、記録後に「入金確認済みにする」を押してください。</p>' : '') +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">記録する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('pyf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, amt = num(f.elements.amt.value), date = f.elements.date.value;
+      if (amt === '') { toast('入金の合計額を入力してください', true); return; }
+      if (Number(amt) > 0 && !date) { toast('入金日を入力してください', true); return; }
+      if (Number(amt) > Number(o.amount_incl) && !confirm('請求額(税込)より多い金額です。このまま記録しますか?')) return;
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_record_agency_payment', { p_order_id: o.id, p_paid_amount: Number(amt), p_paid_date: date || null })
+        .then(function (r) { done(r, '入金を記録しました', '記録できませんでした', s); });
+    });
+  }
+  function shareDialog(o) {
+    openDialog('<form id="shf" class="dlg ag" novalidate><h2>取り分</h2><p class="small muted">No.' + esc(o.order_no) + ' / 担当: ' + esc(o.rep_name || '未設定') + '</p>' +
+      '<dl class="dl"><dt>自動計算</dt><dd class="money">' + yen(o.share_auto) + '</dd><dt>計算式</dt><dd>' + o.quantity + '台 ×(' + yen(o.unit_price) + ' − ' + yen(o.base_price) + ')</dd></dl>' +
+      (Number(o.unit_price) < Number(o.approval_floor) ? '<p class="small muted">卸単価が承認ライン未満のため、自動計算は0円です。台数が多いなどで考慮する場合は下に入れてください。</p>' : '') +
+      '<label class="field"><span>手動の取り分(円・空欄なら自動計算)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="adj" value="' + esc(o.share_adjust == null ? '' : o.share_adjust) + '"></label>' +
+      '<label class="field"><span>メモ(調整の理由)</span><input type="text" name="note" value="' + esc(o.share_note || '') + '"></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">保存する</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('shf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var f = ev.target, adj = num(f.elements.adj.value);
+      if (f.elements.adj.value.trim() && adj === '') { toast('取り分は数字で入力してください', true); return; }
+      var s = document.getElementById('s'); s.disabled = true;
+      sb.rpc('kj_admin_set_agency_order_share', { p_order_id: o.id, p_adjust: adj === '' ? null : Number(adj), p_note: f.elements.note.value.trim() || null })
+        .then(function (r) { done(r, '取り分を保存しました', '保存できませんでした', s); });
+    });
+  }
+  function decideApproval(o, result) {
+    var ap = o.approval; if (!ap) return;
+    confirmDialog(result === '承認' ? '卸単価を承認する' : '卸単価の申請を却下する',
+      '<dl class="dl"><dt>発注</dt><dd>No.' + esc(o.order_no) + '</dd><dt>代理店</dt><dd>' + esc(o.agency_name) + '</dd><dt>台数</dt><dd>' + o.quantity + '台</dd>' +
+      '<dt>卸単価</dt><dd class="money">' + yen(o.unit_price) + '</dd><dt>承認ライン</dt><dd class="money">' + yen(o.approval_floor) + '</dd></dl>' +
+      (result === '承認' ? '<p class="small muted">承認しても取り分は自動計算で0円です(必要なら「取り分」で手動調整)。LINE等で合意済みでも、このボタンを押したものだけが承認になります。</p>' :
+        '<p class="small muted">却下すると、卸単価を修正するかキャンセルするまでメーカー発注に進めません。</p>'),
+      result === '承認' ? '承認する' : '却下する', result === '承認' ? 'primary' : 'danger', 'コメント', false, function (memo, btn) {
+        sb.rpc('kj_admin_decide_approval', { p_id: ap.id, p_result: result, p_comment: memo || null })
+          .then(function (r) { done(r, result === '承認' ? '承認しました' : '却下しました', '処理できませんでした', btn); });
+      });
+  }
+  function unitsDialog(orderId, openUid) {
+    var o = byId(state.orders, orderId); if (!o) { closeDialog(); return; }
+    var locked = o.status === 'キャンセル' || o.status === '返金';
+    var projOpts = function (cur) {
+      return '<option value="">なし</option>' + (state.projects || []).map(function (p) {
+        return '<option value="' + esc(p.id) + '"' + (String(p.id) === String(cur) ? ' selected' : '') + '>' + esc(p.name) + '</option>';
+      }).join('');
+    };
+    openDialog('<div class="dlg ag"><h2>台ごとの情報</h2><p class="small muted">No.' + esc(o.order_no) + ' / ' + esc(o.agency_name) + ' / ' + o.quantity + '台。設置完了報告には設置日・設置先住所、保証登録には製造番号が全台必要です。</p>' +
+      (locked ? '<div class="notice warn">キャンセルした発注は修正できません</div>' : '') +
+      (o.units || []).map(function (u) {
+        var ok = u.serial_no && u.install_address && u.installed_date;
+        return '<details class="unit"' + (u.id === openUid ? ' open' : '') + '><summary><b>' + u.seq + '台目</b><span class="chip ' + (ok ? 'ok' : 'warn') + '">' + (ok ? '入力済' : '未入力あり') + '</span>' +
+          '<span class="who-at">' + esc(u.install_name || u.install_address || '設置先 未入力') + '</span></summary>' +
+          '<form data-uid="' + esc(u.id) + '" novalidate><fieldset style="border:0;padding:0;margin:0;min-width:0"' + (locked ? ' disabled' : '') + '>' +
+          '<label class="field"><span>製造番号</span><input type="text" name="serial_no" autocapitalize="characters" value="' + esc(u.serial_no || '') + '"></label>' +
+          '<div class="grid2"><label class="field"><span>設置先(お客様名)</span><input type="text" name="install_name" value="' + esc(u.install_name || '') + '"></label>' +
+          '<label class="field"><span>設置先の電話</span><input type="text" inputmode="tel" name="install_phone" value="' + esc(u.install_phone || '') + '"></label></div>' +
+          '<label class="field"><span>設置先住所</span><input type="text" name="install_address" value="' + esc(u.install_address || '') + '"></label>' +
+          '<div class="grid2"><label class="field"><span>施工区分</span><select name="construction_type"><option value="">未定</option>' +
+          ['代理店施工', 'メディコム手配'].map(function (t) { return '<option' + (u.construction_type === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></label>' +
+          '<label class="field"><span>設置完了日</span><input type="date" name="installed_date" value="' + esc(u.installed_date || '') + '"></label></div>' +
+          '<label class="field"><span>施工案件(施工管理)</span><select name="project_id">' + projOpts(u.project_id) + '</select></label>' +
+          '<label class="field"><span>メモ</span><input type="text" name="note" value="' + esc(u.note || '') + '"></label>' +
+          '<button class="btn primary block" type="submit">' + u.seq + '台目を保存</button></fieldset></form></details>';
+      }).join('') +
+      '<div class="actions"><button class="btn" id="c" type="button">閉じる</button></div></div>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    Array.prototype.forEach.call(dlg.querySelectorAll('form[data-uid]'), function (f) {
+      f.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var uid = f.getAttribute('data-uid'), g = function (n) { return f.elements[n].value.trim(); };
+        var b = f.querySelector('button[type=submit]'); b.disabled = true;
+        sb.rpc('kj_admin_save_agency_order_unit', { p: { id: uid, serial_no: g('serial_no'), install_name: g('install_name'), install_address: g('install_address'),
+          install_phone: g('install_phone'), construction_type: g('construction_type'), installed_date: g('installed_date'), project_id: g('project_id'), note: g('note') } })
+          .then(function (r) {
+            if (r.error) { b.disabled = false; toast(errMsg(r.error, '保存できませんでした'), true); return; }
+            toast('保存しました'); loadAgency().then(function () { render(); unitsDialog(orderId, uid); });
+          });
       });
     });
   }

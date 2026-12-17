@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#14213d">
+<title>業務メニュー | 株式会社メディコム</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app" class="wrap wide" aria-live="polite"></main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+(function () {
+  'use strict';
+  // 店の業務の入口。ログインは admin.html・見積・営業マン管理と同じ店主アカウント(同じドメインなのでログイン状態は共有される)
+  var sb = supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY);
+  var app = document.getElementById('app');
+  var counts = null, countsErr = false;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function header(withOut) {
+    return '<div class="top withnav"><div class="brand">業務メニュー<small>株式会社メディコム</small></div>' +
+      (withOut ? '<div class="topnav"><button class="btn ghost small" id="out" type="button">ログアウト</button></div>' : '') + '</div>';
+  }
+
+  function viewLogin(msg) {
+    app.innerHTML = header(false) +
+      '<div class="card" style="max-width:440px;margin:0 auto"><h1>ログイン</h1>' +
+      '<p class="sub">店主のアカウント(POSと同じメールアドレス・パスワード)でログインします。</p>' +
+      (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
+      '<form id="f" novalidate>' +
+      '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" required></label>' +
+      '<label class="field"><span>パスワード</span><input id="pw" type="password" autocomplete="current-password" required></label>' +
+      '<button class="btn primary block" id="go" type="submit">ログイン</button></form></div>';
+    document.getElementById('f').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var em = document.getElementById('em').value.trim(), pw = document.getElementById('pw').value;
+      if (!em || !pw) { viewLogin('メールアドレスとパスワードを入力してください'); return; }
+      var go = document.getElementById('go'); go.disabled = true; go.textContent = '確認中…';
+      sb.auth.signInWithPassword({ email: em, password: pw }).then(function (r) {
+        if (r.error) { viewLogin('メールアドレスまたはパスワードが違います'); return; }
+        boot();
+      });
+    });
+  }
+  function denied() {
+    sb.auth.signOut().then(function () { viewLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。'); });
+  }
+
+  // 件数バッジ。n が null(=取得できなかった項目)や 0 のときは出さない
+  function badge(label, n, oldest, cls) {
+    if (n == null || Number(n) <= 0) return '';
+    return '<span class="badge' + (cls ? ' ' + cls : '') + '">' + esc(label) + ' ' + n + '件' + (oldest > 0 ? '(最長' + oldest + '日)' : '') + '</span>';
+  }
+  function badges(list) {
+    if (!counts) return '';
+    var html = list.join('');
+    return '<div class="badges">' + (html || '<span class="badge none">要対応なし</span>') + '</div>';
+  }
+
+  function render() {
+    var c = counts || {};
+    var cards = [
+      { href: 'admin.html#projects', t: '施工管理', d: '案件・施工写真・金額・入金/支払の管理、請負会社のアカウント',
+        b: [badge('入金待ち', c.projects_unpaid, 0)] },
+      { href: 'admin.html#orders', t: '代理店・発注', d: '代理店台帳、発注の受付〜入金確認〜メーカー発注〜設置〜保証登録、承認',
+        b: [badge('承認待ち', c.approvals_pending, c.approvals_oldest_days, 'bad'),
+            badge('入金待ち', c.orders_wait_payment, c.orders_wait_payment_oldest_days),
+            badge('メーカー発注待ち', c.orders_wait_maker, c.orders_wait_maker_oldest_days),
+            badge('出荷待ち', c.orders_wait_ship, 0),
+            badge('設置報告待ち', c.orders_wait_install, c.orders_wait_install_oldest_days),
+            badge('保証登録待ち', c.orders_wait_warranty, 0),
+            badge('審査中の代理店', c.agencies_reviewing, 0),
+            badge('与信枠超過', c.agencies_credit_over, 0, 'bad')] },
+      { href: 'admin.html#submissions', t: '商談登録', d: '営業マンが登録した商談の確認・確定(確定すると施工管理の案件になります)',
+        b: [badge('未確認', c.submissions_pending, c.submissions_oldest_days)] },
+      { href: 'agents/agent-admin.html', t: '営業パートナー', d: '応募者の管理、歩合計算、成約記録・歩合の支払', b: [] },
+      { href: 'mitsumori/', t: '見積', d: '見積書・請求書の作成', b: [] }
+    ];
+    app.innerHTML = header(true) +
+      (countsErr ? '<div class="notice warn">要対応の件数を読み込めませんでした(各画面は開けます)。 <button class="btn small" id="re" type="button">再読み込み</button></div>' : '') +
+      '<nav class="home-grid" aria-label="業務メニュー">' + cards.map(function (x) {
+        return '<a class="home-card" href="' + esc(x.href) + '"><span class="t">' + esc(x.t) + '</span><span class="d">' + esc(x.d) + '</span>' +
+          (x.b.length ? badges(x.b) : '') + '</a>';
+      }).join('') + '</nav>' +
+      '<p class="small muted" style="margin-top:20px">営業マン・代理店に案内するページ: ' +
+      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agents/">営業パートナー応募フォーム</a> / <a href="./">施工写真(請負会社用)</a></p>';
+    document.getElementById('out').addEventListener('click', function () { sb.auth.signOut().then(function () { viewLogin(); }); });
+    var re = document.getElementById('re'); if (re) re.addEventListener('click', function () { this.disabled = true; loadCounts().then(render); });
+  }
+
+  // 件数を読む。DBの準備前(関数が無い)などで失敗しても、メニューは使えるようにする
+  function loadCounts() {
+    return sb.rpc('kj_admin_home_counts').then(function (r) {
+      if (r.error) {
+        if (r.error.code === '42501') { var e = new Error('forbidden'); e.code = '42501'; throw e; }
+        counts = null; countsErr = true; return;
+      }
+      counts = r.data || {}; countsErr = false;
+    });
+  }
+
+  function boot() {
+    sb.auth.getSession().then(function (r) {
+      if (!r.data.session) { viewLogin(); return; }
+      app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+      // 件数の関数が無くても店主かどうかは必ず確かめる
+      sb.rpc('is_owner').then(function (o) {
+        if (o.error) throw o.error;
+        if (!o.data) { denied(); return; }
+        return loadCounts().then(render);
+      }).catch(function (e) {
+        if (e && e.code === '42501') { denied(); return; }
+        app.innerHTML = header(false) + '<div class="notice bad">読み込めませんでした。通信状態を確認してください。</div><button class="btn" id="r" type="button">もう一度読み込む</button>';
+        document.getElementById('r').addEventListener('click', boot);
+      });
+    });
+  }
+
+  // 他の画面で処理して戻ってきたときに件数を新しくする
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && document.getElementById('out')) loadCounts().then(render).catch(function () {});
+  });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && document.getElementById('out')) loadCounts().then(render).catch(function () {}); });
+
+  boot();
+})();
+</script>
+</body>
+</html>
