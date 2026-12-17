@@ -138,7 +138,7 @@ dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-to
 .money { font-variant-numeric: tabular-nums; }
 .dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; margin: 10px 0; }
 .dl dt { color: var(--ink-soft); }
-.dl dd { margin: 0; font-weight: 700; text-align: right; }
+.dl dd { margin: 0; font-weight: 700; text-align: right; min-width: 0; overflow-wrap: anywhere; }
 .secret { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 18px; letter-spacing: .04em; background: var(--accent-soft); border: 2px dashed var(--accent); border-radius: 10px; padding: 10px 12px; word-break: break-all; }
 .spinner { width: 22px; height: 22px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg); } }

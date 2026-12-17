@@ -183,7 +183,7 @@
         '<div class="row between"><b style="font-size:17px">' + esc(x.client_name) + '様</b><span class="chip ' + chip + '">' + esc(x.status) + '</span></div>' +
         (x.client_kana ? '<div class="small muted">' + esc(x.client_kana) + '</div>' : '') +
         '<div class="small muted">' + (x.postal_code ? '〒' + esc(x.postal_code) + ' ' : '') + esc(x.address) + (x.client_phone ? ' / ' + esc(x.client_phone) : '') + (x.client_email ? ' / ' + esc(x.client_email) : '') + '</div>' +
-        '<dl class="dl"><dt>営業マン</dt><dd>' + esc(x.agent_label || x.agent_name || '(削除済み)') + '</dd>' +
+        '<dl class="dl"><dt>営業マン</dt><dd>' + esc(x.agent_label || x.agent_name || x.agent_name_snapshot || '(削除済み)') + '</dd>' +
         '<dt>台数・単価</dt><dd>' + x.quantity + '台 × ' + manYen(x.unit_price_man) + '(本体・税別)</dd>' +
         '<dt>契約日</dt><dd>' + dt(x.contract_date) + '</dd>' +
         '<dt>施工希望</dt><dd>' + esc(x.desired_period || '—') + '</dd>' +
@@ -227,8 +227,8 @@
     var comm = x.invoice_registered === null || x.invoice_registered === undefined ? null :
       x.quantity * (function (p, reg) { var base = reg ? 40 : 37.5, rate = reg ? 0.6 : 0.58, d = p - 200; return d >= 0 ? base + d * rate : Math.max(0, base + d); })(Number(x.unit_price_man), x.invoice_registered);
     openDialog('<form id="cf" class="dlg" novalidate><h2>案件を確定する</h2>' +
-      '<p class="small muted">' + esc(x.client_name) + '様 / ' + x.quantity + '台 × ' + manYen(x.unit_price_man) + ' / 営業: ' + esc(x.agent_label || x.agent_name || '') + '</p>' +
-      (comm !== null ? '<p class="small">営業マンへの歩合: <b>' + comm.toLocaleString('ja-JP') + '万円</b>(営業マン管理の成約記録に自動で追加されます)</p>' : '<p class="small muted">営業マンが削除済みのため、成約記録(歩合)は作られません。</p>') +
+      '<p class="small muted">' + esc(x.client_name) + '様 / ' + x.quantity + '台 × ' + manYen(x.unit_price_man) + ' / 営業: ' + esc(x.agent_label || x.agent_name || x.agent_name_snapshot || '') + '</p>' +
+      (comm !== null ? '<p class="small">営業マンへの歩合: <b>' + comm.toLocaleString('ja-JP') + '万円</b>(営業マン管理の成約記録に自動で追加されます)</p>' : '<p class="small muted">' + (x.owner_user_id ? '店主が登録した案件のため' : '営業マンが削除済みのため') + '、成約記録(歩合)は作られません。</p>') +
       '<label class="field"><span>現場名</span><input type="text" name="name" value="' + esc(x.client_name + '様 蓄電池設置' + (x.quantity > 1 ? ' ×' + x.quantity + '台' : '')) + '"></label>' +
       '<label class="field"><span>請負会社(後から案件タブで変更できます)</span><select name="company_id"><option value="">未設定</option>' +
       companies.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('') + '</select></label>' +

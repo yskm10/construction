@@ -71,3 +71,10 @@ GitHub Pagesで公開(ビルドステップなし、HTMLファイルを直接配
   確定後は台数・単価・契約日は変更不可(歩合に影響するため)。却下後は修正不可。
 - 明細はStorageバケット `agent-bills`(非公開・10MB・jpg/png/webp/pdf)。アップロードは anon で `bills/` 配下のみ、閲覧は店主のみ(admin.html が署名付きURLで表示)。
 - admin.html「営業登録」タブに新項目・明細リンク・「修正あり」表示。
+
+## 店主モード(2026-12-17 追加、DBは migrations/004_owner_portal.sql)
+- portal.html のログイン画面に「営業パートナー / 店主ログイン」の切替。店主ログインは admin.html・home.html と同じ Supabase Auth(同じドメインなのでログイン状態は共有。店主セッションがあれば自動で店主モード)。supabase-js は店主ログインを使うときだけ読み込む(営業パートナーの画面は従来どおり)。
+- 店主の登録は `kouji.agent_submissions` に agent_id なし・`agent_name_snapshot='森（店主）'`・`owner_user_id=auth.uid()` で入る → admin.html「営業登録」タブに「未確認」で出る(従来の確定・却下の流れ)。
+- RPC: `kj_admin_submit_deal(p)` / `kj_admin_my_deals()` / `kj_admin_update_deal(p_id, p)`(すべて is_owner() 確認、検証は kouji.agent_clean で営業マンと同じ。修正ルールも同じ: 却下後は不可、確定後は台数・単価・契約日を変えない)。
+- 明細のアップロードは店主モードでも anon キーで `agent-bills/bills/` へ(Storageのポリシーが anon 前提のため)。
+- ログアウトすると、同じブラウザの管理画面からもログアウトされる(ログインを共有しているため)。

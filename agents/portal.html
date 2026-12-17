@@ -27,6 +27,47 @@
   };
   var token = store.get('ag_token');
   var agentName = store.get('ag_name') || '';
+  // 'agent' = 営業パートナー(ID・パスワード方式) / 'owner' = 店主(admin.html・home.html と同じ Supabase Auth)
+  var mode = null;
+  var loginKind = store.get('ag_login_kind') === 'owner' ? 'owner' : 'agent';
+  function T(agentText, ownerText) { return mode === 'owner' ? ownerText : agentText; }
+
+  // ---- 店主モード用の Supabase クライアント ----
+  // 営業パートナーの画面を重くしないよう、店主ログインを使うときだけ読み込む
+  var sb = null, sbLoading = null;
+  function loadSb() {
+    if (sb) return Promise.resolve(sb);
+    if (!sbLoading) {
+      sbLoading = new Promise(function (resolve, reject) {
+        function make() {
+          try { sb = window.supabase.createClient(API, KEY); resolve(sb); } catch (e) { sbLoading = null; reject(e); }
+        }
+        if (window.supabase && window.supabase.createClient) { make(); return; }
+        var s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+        s.onload = make;
+        s.onerror = function () { sbLoading = null; s.remove(); reject(new Error('sdk')); };
+        document.head.appendChild(s);
+      });
+    }
+    return sbLoading;
+  }
+  // 同じドメインで店主がログイン済みなら、Supabase のセッションが localStorage に残っている
+  function hasOwnerSessionHint() {
+    try {
+      for (var i = 0; i < localStorage.length; i++) { if (/^sb-.+-auth-token$/.test(localStorage.key(i) || '')) return true; }
+    } catch (e) {}
+    return false;
+  }
+  function ownerRpc(fn, args) {
+    return loadSb().then(function (c) { return c.rpc(fn, args || {}); }).then(function (r) {
+      if (r.error) { var e = new Error(r.error.message || 'error'); e.code = r.error.code; throw e; }
+      return r.data;
+    });
+  }
+  function checkOwner() {
+    return ownerRpc('is_owner').then(function (d) { return d === true; });
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -70,11 +111,44 @@
   function isExpired(e) { return e && (e.code === '28000' || e.message === 'unauthorized'); }
   function clearSession() { token = null; store.del('ag_token'); store.del('ag_name'); }
   function logout() {
+    if (mode === 'owner') {
+      mode = null;
+      var after = function () { toast('ログアウトしました'); viewLogin(null, 'owner'); };
+      loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
+      return;
+    }
     if (token) { rpc('kj_agent_logout', { p_token: token }).catch(function () {}); }
-    clearSession();
+    clearSession(); mode = null;
     toast('ログアウトしました');
-    viewLogin();
+    viewLogin(null, 'agent');
   }
+  // 店主モードで権限エラー(セッション切れ・店主以外のアカウント)になったとき
+  function ownerExpired() {
+    mode = null;
+    var after = function () { viewLogin('ログインの有効期限が切れたか、店主のアカウントではありません。もう一度ログインしてください。', 'owner'); };
+    loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
+  }
+
+  // ---- データの読み書き(営業パートナーと店主で呼ぶ関数だけが違う) ----
+  var api = {
+    submit: function (p) {
+      return mode === 'owner' ? ownerRpc('kj_admin_submit_deal', { p: p }) : rpc('kj_agent_submit', { p_token: token, p: p });
+    },
+    list: function () {
+      return mode === 'owner' ? ownerRpc('kj_admin_my_deals') : rpc('kj_agent_my_submissions', { p_token: token });
+    },
+    get: function (id) {
+      if (mode !== 'owner') return rpc('kj_agent_my_submission', { p_token: token, p_id: id });
+      return ownerRpc('kj_admin_my_deals').then(function (list) {
+        var s = (list || []).filter(function (x) { return x.id === id; })[0];
+        if (!s) throw new Error('not found');
+        return s;
+      });
+    },
+    update: function (id, p) {
+      return mode === 'owner' ? ownerRpc('kj_admin_update_deal', { p_id: id, p: p }) : rpc('kj_agent_update_submission', { p_token: token, p_id: id, p: p });
+    }
+  };
   var ERR_TEXT = {
     'kana invalid': 'フリガナは、ひらがなかカタカナで入力してください',
     'postal invalid': '郵便番号は7桁の数字で入力してください',
@@ -88,12 +162,15 @@
     'file not found': '添付ファイルを確認できませんでした。もう一度添付してください',
     'power plan required': '現在ご利用中の電力プラン名を入力してください',
     'bill file required': '電気料金明細を1件以上添付してください',
-    'locked': 'この案件は修正できません'
+    'locked': 'この案件は修正できません',
+    'not found': 'この案件は見つかりませんでした'
   };
   function onError(e, fallback) {
-    if (isExpired(e)) {
-      clearSession();
-      viewLogin('ログインの有効期限が切れました。もう一度ログインしてください。');
+    if (mode === 'owner' && e && (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST303')) { ownerExpired(); return; }
+    if (mode === 'owner' && e && e.message === 'sdk') { toast('ログインの準備ができませんでした。電波の良い場所でページを読み込み直してください', true); return; }
+    if (mode !== 'owner' && isExpired(e)) {
+      clearSession(); mode = null;
+      viewLogin('ログインの有効期限が切れました。もう一度ログインしてください。', 'agent');
       return;
     }
     if (e && e.code === '54000') { toast('本日の登録件数の上限に達しました。明日またお試しください', true); return; }
@@ -102,8 +179,12 @@
   }
 
   function header() {
+    if (mode === 'owner') {
+      return '<div class="top withnav"><div class="brand">案件登録<small>店主モード</small></div>' +
+        '<div class="topnav"><a class="btn ghost small" href="../home.html">ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
+    }
     return '<div class="top"><div class="brand">案件登録<small>営業パートナー</small></div>' +
-      (token ? '<div class="who">' + esc(agentName) + '<br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') +
+      (mode === 'agent' && token ? '<div class="who">' + esc(agentName) + '<br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') +
       '</div>';
   }
   function bindHeader() {
@@ -112,8 +193,25 @@
   }
 
   // ---- ログイン ----
-  function viewLogin(msg) {
-    app.innerHTML = header() +
+  function loginTabs(kind) {
+    function tab(k, label) {
+      return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>';
+    }
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agent', '営業パートナー') + tab('owner', '店主ログイン') + '</div>';
+  }
+  function bindLoginTabs() {
+    Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
+      t.addEventListener('click', function () {
+        var k = t.getAttribute('data-kind');
+        store.set('ag_login_kind', k);
+        viewLogin(null, k);
+      });
+    });
+  }
+  function viewLogin(msg, kind) {
+    loginKind = kind || loginKind;
+    if (loginKind === 'owner') { viewOwnerLogin(msg); return; }
+    app.innerHTML = header() + loginTabs('agent') +
       '<div class="card">' +
       '<h1>ログイン</h1><p class="sub">メディコムからお知らせしたIDとパスワードを入力してください。</p>' +
       (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
@@ -122,6 +220,7 @@
       '<label class="field"><span>パスワード</span><input id="pw" name="password" type="password" autocomplete="current-password" required></label>' +
       '<button class="btn primary block" id="go" type="submit">ログイン</button>' +
       '</form></div>';
+    bindLoginTabs();
     document.getElementById('f').addEventListener('submit', function (ev) {
       ev.preventDefault();
       var id = document.getElementById('lid').value.normalize('NFKC').replace(/\s/g, '');
@@ -132,6 +231,7 @@
         if (r && r.ok) {
           token = r.token; agentName = r.name || '';
           store.set('ag_token', token); store.set('ag_name', agentName);
+          mode = 'agent';
           viewMain();
         } else if (r && r.error === 'locked') {
           viewLogin('入力の誤りが続いたため、一時的に使えません。15分ほどしてからもう一度お試しください。');
@@ -141,6 +241,39 @@
       }).catch(function () { viewLogin('通信に失敗しました。電波の良い場所でもう一度お試しください'); });
     });
     var first = document.getElementById('lid'); if (first) first.focus();
+  }
+
+  // ---- 店主ログイン(admin.html・home.html と同じ店主アカウント) ----
+  function viewOwnerLogin(msg) {
+    app.innerHTML = header() + loginTabs('owner') +
+      '<div class="card">' +
+      '<h1>店主ログイン</h1><p class="sub">施工管理の管理画面と同じ、店主のアカウント(メールアドレス・パスワード)でログインします。</p>' +
+      (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
+      '<form id="f" autocomplete="on" novalidate>' +
+      '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>' +
+      '<label class="field"><span>パスワード</span><input id="pw" type="password" autocomplete="current-password" required></label>' +
+      '<button class="btn primary block" id="go" type="submit">ログイン</button>' +
+      '</form></div>';
+    bindLoginTabs();
+    loadSb().catch(function () {}); // 先に読み込んでおく
+    document.getElementById('f').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var em = document.getElementById('em').value.trim(), pw = document.getElementById('pw').value;
+      if (!em || !pw) { viewOwnerLogin('メールアドレスとパスワードを入力してください'); return; }
+      var go = document.getElementById('go'); go.disabled = true; go.textContent = '確認中…';
+      loadSb().then(function (c) {
+        return c.auth.signInWithPassword({ email: em, password: pw }).then(function (r) {
+          if (r.error) { viewOwnerLogin('メールアドレスまたはパスワードが違います'); return; }
+          return checkOwner().then(function (ok) {
+            if (ok) { mode = 'owner'; viewMain(); return; }
+            return c.auth.signOut().then(function () {
+              viewOwnerLogin('このアカウントには権限がありません。店主のアカウントでログインしてください。');
+            });
+          });
+        });
+      }).catch(function () { viewOwnerLogin('通信に失敗しました。電波の良い場所でもう一度お試しください'); });
+    });
+    var first = document.getElementById('em'); if (first) first.focus();
   }
 
   // ---- ファイル(電気料金明細) ----
@@ -206,7 +339,8 @@
       '<label class="field" style="flex:2"><span>1台あたりの販売価格(万円)' + FIELD_LABEL['*'] + '</span><input id="unit_price" type="number" inputmode="decimal" step="0.1" min="1" placeholder="例: 200" value="' + val('unit_price_man') + '"' + dis + ' required></label>' +
       '</div>' +
       '<p class="muted small">販売価格は「本体のみ・税別」で、1台あたりの金額を万円で入力してください(例: 200万円なら 200)。施工費は含めません。' +
-      (lockPrice ? '<br><b>確認済みの案件のため、台数・価格・契約日は変更できません。変更が必要な場合はメディコムにご連絡ください。</b>' : '') + '</p>' +
+      (lockPrice ? '<br><b>' + T('確認済みの案件のため、台数・価格・契約日は変更できません。変更が必要な場合はメディコムにご連絡ください。',
+        '確定済みの案件のため、台数・価格・契約日は変更できません。変更は管理画面の案件タブで行ってください。') + '</b>' : '') + '</p>' +
       '<label class="field"><span>契約日</span><input id="contract_date" type="date" value="' + esc(v.contract_date || todayStr()) + '"' + dis + '></label>' +
       '<label class="field"><span>施工の希望時期</span><input id="desired_period" type="text" maxlength="100" placeholder="例: 12月中、決算前までに" value="' + val('desired_period') + '"></label>' +
       '<h2 style="margin:22px 0 4px">現在の電気のご利用状況</h2>' +
@@ -292,7 +426,7 @@
   // ---- トップ(新規登録 + 登録済み一覧) ----
   function statusChip(s) {
     var cls = s === '確定' ? 'ok' : (s === '却下' ? 'bad' : 'accent');
-    var label = s === '未確認' ? '確認待ち' : s;
+    var label = s === '未確認' ? T('確認待ち', '未確認') : s;
     return '<span class="chip ' + cls + '">' + esc(label) + '</span>';
   }
   function viewMain(okMsg) {
@@ -300,10 +434,11 @@
     var state = { paths: [] };
     app.innerHTML = header() +
       '<h1>案件を登録する</h1>' +
-      '<p class="sub">お客様と契約が決まった案件を登録してください。メディコムが内容を確認し、工事の手配に進みます。登録後も、下の一覧から内容を見たり、修正したりできます。</p>' +
+      T('<p class="sub">お客様と契約が決まった案件を登録してください。メディコムが内容を確認し、工事の手配に進みます。登録後も、下の一覧から内容を見たり、修正したりできます。</p>',
+        '<p class="sub">店主が受けた案件を、営業パートナーと同じ項目で登録します。登録すると<a href="../admin.html#submissions">管理画面の「営業登録」タブ</a>に「未確認」で出るので、そこで確定してください。登録後も、下の一覧から内容を見たり、修正したりできます。</p>') +
       (okMsg ? '<div class="notice ok" role="status">' + esc(okMsg) + '</div>' : '') +
       '<div class="card">' + formHtml({}, opt) + '</div>' +
-      '<h2 style="margin-top:28px">登録済みの案件</h2>' +
+      '<h2 style="margin-top:28px">' + T('登録済みの案件', '店主が登録した案件') + '</h2>' +
       '<div id="list"><p class="muted"><span class="spinner" aria-hidden="true"></span> 読み込み中…</p></div>';
     bindHeader(); bindFiles(state);
     document.getElementById('f').addEventListener('submit', function (ev) {
@@ -311,22 +446,22 @@
       var c = collect(state, opt);
       if (c.error) { toast(c.error, true); return; }
       var d = c.data;
-      if (d.unit_price_man < 200 && !confirm('1台あたり200万円を下回っています。値引きには事前の承認が必要です。承認を受けていますか?')) { return; }
+      if (mode !== 'owner' && d.unit_price_man < 200 && !confirm('1台あたり200万円を下回っています。値引きには事前の承認が必要です。承認を受けていますか?')) { return; }
       if (!confirm('「' + d.client_name + '」様 ' + d.quantity + '台 / 1台' + d.unit_price_man + '万円(税別) で登録します。よろしいですか?')) { return; }
-      send(state, opt, c, function (payload) { return rpc('kj_agent_submit', { p_token: token, p: payload }); }, function () {
-        viewMain('登録しました。メディコムが内容を確認します。');
+      send(state, opt, c, function (payload) { return api.submit(payload); }, function () {
+        viewMain(T('登録しました。メディコムが内容を確認します。', '登録しました。管理画面の「営業登録」タブで確定してください。'));
         window.scrollTo(0, 0);
       });
     });
     loadList();
   }
   function loadList() {
-    rpc('kj_agent_my_submissions', { p_token: token }).then(function (list) {
+    api.list().then(function (list) {
       var el = document.getElementById('list'); if (!el) return;
-      if (!list || !list.length) { el.innerHTML = '<p class="muted">まだ登録した案件はありません。</p>'; return; }
+      if (!list || !list.length) { el.innerHTML = '<p class="muted">' + T('まだ登録した案件はありません。', 'まだ店主として登録した案件はありません。') + '</p>'; return; }
       el.innerHTML = list.map(function (s) {
         return '<button type="button" class="proj" data-id="' + esc(s.id) + '" style="display:block;width:100%;text-align:left;cursor:pointer;font:inherit;color:inherit;background:#fff;border:1px solid #e5e0d0;border-radius:12px;padding:12px 14px;margin-bottom:10px">' +
-          '<div class="row between"><div class="name">' + esc(s.client_name) + '様</div>' + statusChip(s.status) + '</div>' +
+          '<div class="row between"><div class="name" style="min-width:0;overflow-wrap:anywhere">' + esc(s.client_name) + '様</div>' + statusChip(s.status) + '</div>' +
           '<div class="meta">' + s.quantity + '台 ・ ' + esc(fmtDateTime(s.created_at)) + ' 登録' + (s.updated_at ? ' ・ ' + esc(fmtDateTime(s.updated_at)) + ' 修正' : '') + '</div>' +
           '<div class="small" style="color:#b8480f;margin-top:4px">タップして詳細を見る・修正する ›</div></button>';
       }).join('');
@@ -340,17 +475,20 @@
   function viewDetail(id) {
     app.innerHTML = header() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
     bindHeader();
-    rpc('kj_agent_my_submission', { p_token: token, p_id: id }).then(function (s) {
+    api.get(id).then(function (s) {
       var rejected = s.status === '却下', confirmed = s.status === '確定';
       var opt = { submitLabel: '修正を保存する', lockPrice: confirmed };
       var state = { paths: (s.bill_paths || []).slice() };
       var info = rejected
-        ? '<div class="notice bad">この案件は却下されました。修正はできません。内容についてはメディコムにご確認ください。</div>'
-        : (confirmed ? '<div class="notice ok">メディコムが確認済みの案件です。お客様情報や電気のご利用状況は修正できます(台数・価格・契約日は変更できません)。</div>'
-          : '<div class="notice warn">メディコムの確認待ちです。確認が終わるまでは、すべての項目を修正できます。</div>');
+        ? T('<div class="notice bad">この案件は却下されました。修正はできません。内容についてはメディコムにご確認ください。</div>',
+            '<div class="notice bad">この案件は却下済みのため、修正できません。</div>')
+        : (confirmed ? T('<div class="notice ok">メディコムが確認済みの案件です。お客様情報や電気のご利用状況は修正できます(台数・価格・契約日は変更できません)。</div>',
+            '<div class="notice ok">確定済みの案件です。お客様情報や電気のご利用状況は修正できます(台数・価格・契約日は変更できません)。ここでの修正は、確定時に作られた施工管理の案件には反映されません。</div>')
+          : T('<div class="notice warn">メディコムの確認待ちです。確認が終わるまでは、すべての項目を修正できます。</div>',
+            '<div class="notice warn">未確認の案件です。管理画面で確定するまでは、すべての項目を修正できます。</div>'));
       app.innerHTML = header() +
         '<p><button type="button" class="btn ghost small" id="back">‹ 一覧にもどる</button></p>' +
-        '<div class="row between"><h1 style="margin:0">' + esc(s.client_name) + '様</h1>' + statusChip(s.status) + '</div>' +
+        '<div class="row between"><h1 style="margin:0;min-width:0;overflow-wrap:anywhere">' + esc(s.client_name) + '様</h1>' + statusChip(s.status) + '</div>' +
         '<p class="sub">' + esc(fmtDateTime(s.created_at)) + ' 登録' + (s.updated_at ? ' ・ ' + esc(fmtDateTime(s.updated_at)) + ' 修正' : '') + '</p>' +
         info +
         (rejected ? readonlyHtml(s) : '<div class="card">' + formHtml(s, opt) + '</div>');
@@ -364,7 +502,7 @@
         if (c.error) { toast(c.error, true); return; }
         send(state, opt, c, function (payload) {
           if (confirmed) { delete payload.quantity; delete payload.unit_price_man; delete payload.contract_date; payload.quantity = s.quantity; payload.unit_price_man = s.unit_price_man; payload.contract_date = s.contract_date; }
-          return rpc('kj_agent_update_submission', { p_token: token, p_id: id, p: payload });
+          return api.update(id, payload);
         }, function () { toast('修正を保存しました'); viewDetail(id); window.scrollTo(0, 0); });
       });
     }).catch(function (e) { onError(e, '読み込めませんでした'); });
@@ -379,7 +517,21 @@
       row('電気料金明細', (s.bill_paths || []).length ? (s.bill_paths.length + '件 添付済み') : '') + row('メモ', s.note) + '</dl></div>';
   }
 
-  if (token) { viewMain(); } else { viewLogin(); }
+  // 起動: 店主のセッションがあれば店主モード。なければ従来どおり(営業パートナーのログイン or ログイン画面)
+  function startAgent() {
+    if (token) { mode = 'agent'; viewMain(); } else { viewLogin(); }
+  }
+  function boot() {
+    if (!hasOwnerSessionHint()) { startAgent(); return; }
+    app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    loadSb().then(function (c) { return c.auth.getSession(); }).then(function (r) {
+      if (!r || !r.data || !r.data.session) return false;
+      return checkOwner();
+    }).then(function (ok) {
+      if (ok) { mode = 'owner'; viewMain(); } else { startAgent(); }
+    }, function () { startAgent(); });
+  }
+  boot();
 })();
 </script>
 </body>
