@@ -35,6 +35,22 @@
 .seg button { min-height: 52px; padding: 8px 10px; font: inherit; font-weight: 800; line-height: 1.3; text-align: center; background: #fff; color: var(--ink-soft); border: 2px solid var(--line); border-radius: 10px; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
 .seg button small { display: block; font-size: 12px; font-weight: 600; }
 .seg button[aria-pressed=true] { color: var(--ink); border-color: var(--accent); background: var(--accent-soft); }
+/* 生活パターン(3択ボタン + 時間帯4項目の比率)。360px では ボタン3列・入力2列、560px 以上で入力4列 */
+.pat { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pat button { padding: 8px 4px; font-size: 15px; }
+.trgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+@media (min-width: 560px) { .trgrid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.trgrid > * { min-width: 0; }
+.trgrid label.field > span small { display: block; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.trgrid input { text-align: right; font-variant-numeric: tabular-nums; }
+.capbox { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px; background: #faf8f3; overflow-wrap: anywhere; }
+.capbox b { font-variant-numeric: tabular-nums; }
+/* オーナーの設定欄 */
+.cols2 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 12px; }
+@media (min-width: 560px) { .cols2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cols2 > * { min-width: 0; }
+.chk { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 700; cursor: pointer; }
+.chk input { width: 24px; height: 24px; flex: none; margin: 0; }
 .msum { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
 .msum .chip { font-size: 13px; padding: 4px 10px; }
 .rp-src { font-size: 13px; margin: 0 0 6px; color: var(--ink-soft); overflow-wrap: anywhere; }
@@ -151,11 +167,13 @@
   //   ログインは agency.html と同じ(代理店ID・パスワード / オーナーアカウント)。トークンも agency.html と共有(localStorage の agc_token)。
   //   代理店: kj_agency_sims / sim / save_sim / delete_sim(自分の分だけ。DB側でも確認)
   //   オーナー: kj_admin_sims / sim / save_sim / delete_sim(全代理店分を閲覧、作成・修正・削除は自分の分だけ)
-  //            kj_admin_save_sim_settings(上昇率シナリオ・導入後単価。オーナーだけ)
-  //   計算は単価方式(migrations/010。メーカー版と同じ考え方): 導入後の月額 = 使用量(kWh) × 導入後単価。削減率は結果として出る。
-  //   保存時はサーバーが設定の導入後単価・上昇率で計算し直して保存する(画面の計算結果は使わない)。
-  //   この画面の calc() は保存前の「試算する」の表示用。式は kouji.sim_calc_unit と同じにしておくこと。
-  //   009 の削減率方式で保存した分(unit_price_snapshot が null)は、保存した結果のまま表示する。
+  //            kj_admin_save_sim_settings(上昇率シナリオ・固定費・単価・移行上限・キャンペーン。オーナーだけ)
+  //   計算は移行上限方式(migrations/012。メーカー版の実測から解析したモデル):
+  //     導入後の月額 = 固定費 + 蓄電池単価 × min(使用量, 移行上限) + 通常単価 × max(0, 使用量 − 移行上限) − キャンペーン割引
+  //     移行上限 = 1台あたりの移行上限 × 台数 × 生活パターンの係数(時間帯比率から最も近いパターン。近似)
+  //   保存時はサーバーが設定の今の値で計算し直して保存する(画面の計算結果・係数は使わない)。
+  //   この画面の calc() は保存前の「試算する」の表示用。式は kouji.sim_calc_model と同じにしておくこと。
+  //   010/011 の単価方式・009 の削減率方式で保存した分は、保存した結果のまま表示する(result.method で見分ける)。
   //   電気料金・使用量の入れ方は「1か月分から推計」「月ごとに入力」の2通り(buildMonths)。月別の各月に
   //   est(推計か)・fill(補った側)・season(推計に使った季節指数のエリア)を持たせる。fill・season は migrations/011 で保存されるようになった。
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
@@ -190,9 +208,53 @@
   var FY = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
   function fyCmp(a, b) { return FY.indexOf(Number(a.m)) - FY.indexOf(Number(b.m)); }
   var WARRANTY_YEARS = 15;
-  // 使用量が無い月の逆算に使う導入前単価(円/kWh。メーカー版の前提。kouji.sim_calc_unit の c_before と同じ)
+  // 使用量が無い月の逆算に使う導入前単価(円/kWh。メーカー版の前提。kouji.sim_calc_model の c_before と同じ)
   var UNIT_PRICE_BEFORE = 44.25;
-  var DEFAULT_UNIT_AFTER = 26.96;
+  // 計算の設定の既定値(migrations/012。実際の値はサーバーの設定を使う)
+  var DEFAULT_MODEL = { fixed_fee: 1732, unit_price_battery: 24.14, unit_price_normal: 28.00, shift_cap_per_unit: 443, campaign_on: false, campaign_amount: 2000 };
+  // 時間帯(メーカー版と同じ4区分)と生活パターン。係数は移行上限に掛ける(メーカー版を452kWhで実測した近似。kouji.sim_pattern_of と同じ)
+  var SLOTS = [
+    { k: 'night', label: 'ナイト', time: '23〜7時' },
+    { k: 'morning', label: 'リビング朝', time: '7〜10時' },
+    { k: 'day', label: 'デイ', time: '10〜17時' },
+    { k: 'evening', label: 'リビング夜', time: '17〜23時' }
+  ];
+  var PATTERNS = [
+    { code: 'A', name: '標準型', r: [1, 2, 1, 6], coef: 1.00 },
+    { code: 'B', name: '昼間在宅型', r: [1, 2, 4, 3], coef: 0.85 },
+    { code: 'C', name: '夜型生活型', r: [2, 1, 1, 6], coef: 1.03 }
+  ];
+  function patternBy(code) { return PATTERNS.filter(function (p) { return p.code === code; })[0] || null; }
+  function ratioArr(tr) { return SLOTS.map(function (s) { return Number(tr && tr[s.k]) || 0; }); }
+  function ratioOf(arr) { var o = {}; SLOTS.forEach(function (s, i) { o[s.k] = arr[i]; }); return o; }
+  function ratioTxt(tr) { return ratioArr(tr).map(function (x) { return num(x); }).join(':'); }
+  // 比率がパターンと同じ割合か(0.1単位の整数で比べる。サーバーと同じ判定)
+  function sameRatio(tr, p) {
+    var a = ratioArr(tr).map(function (x) { return Math.round(x * 10); });
+    var t = a.reduce(function (s, x) { return s + x; }, 0);
+    if (!(t > 0)) return false;
+    return a.every(function (x, i) { return x * 10 === p.r[i] * t; });
+  }
+  function exactPattern(tr) { return PATTERNS.filter(function (p) { return sameRatio(tr, p); })[0] || null; }
+  // 構成比(各項目 ÷ 合計)とパターンの距離(差の2乗の合計)
+  function patternDist(tr, p) {
+    var a = ratioArr(tr), t = a.reduce(function (s, x) { return s + x; }, 0), d = 0;
+    for (var i = 0; i < 4; i++) d += Math.pow(a[i] / t - p.r[i] / 10, 2);
+    return d;
+  }
+  // 構成比が最も近いパターン(同点は A→B→C)。合計0なら null
+  function nearestPattern(tr) {
+    var t = ratioArr(tr).reduce(function (s, x) { return s + x; }, 0);
+    if (!(t > 0)) return null;
+    var best = null, bd = null;
+    PATTERNS.forEach(function (p) {
+      var d = patternDist(tr, p);
+      if (bd == null || d < bd - 1e-12) { bd = d; best = p; }
+    });
+    return best;
+  }
+  // これより遠い比率は近似が大きくずれる(1つの時間帯だけ等。実測で移行上限 250〜308kWh なのに係数では 376〜456kWh になる)ので画面で注意を出す
+  var FAR_DIST = 0.15;
 
   var app = document.getElementById('app');
   var store = {
@@ -205,7 +267,7 @@
   var mode = null;  // 'agency' | 'owner'
   var loginKind = store.get('agc_login_kind') === 'owner' ? 'owner' : 'agency';
   var navSeq = 0;
-  var settings = null;      // { scenario_rates, unit_price_after, updated_at? }
+  var settings = null;      // { scenario_rates, fixed_fee, unit_price_battery, unit_price_normal, shift_cap_per_unit, campaign_on, campaign_amount, updated_at? }
   var sims = [];
   var ownerFilter = 'all';  // 'all' | 'owner' | 代理店ID
   var pendingDraft = null;  // 複製のときの下書き(#/new で使う)
@@ -310,7 +372,10 @@
       var p = mode === 'owner' ? ownerRpc('kj_admin_leads') : rpc('kj_agency_leads', { p_token: token }).then(function (r) { return (r && r.leads) || []; });
       return p.catch(function () { return []; });
     },
-    saveSettings: function (arr, unit) { return ownerRpc('kj_admin_save_sim_settings', { p_scenario_rates: arr, p_unit_price_after: unit }); }
+    saveSettings: function (arr, m) {
+      return ownerRpc('kj_admin_save_sim_settings', { p_scenario_rates: arr, p_fixed_fee: m.fixed_fee, p_unit_price_battery: m.unit_price_battery,
+        p_unit_price_normal: m.unit_price_normal, p_shift_cap_per_unit: m.shift_cap_per_unit, p_campaign_on: m.campaign_on, p_campaign_amount: m.campaign_amount });
+    }
   };
 
   function ownerExpired() {
@@ -425,22 +490,28 @@
   }
 
   // =====================================================================
-  // 計算(kouji.sim_calc_unit と同じ式。保存前の試算表示用)
-  //   導入後 = round(使用量 × 導入後単価)。使用量が未入力・0 の月(料金 > 0)は 料金 ÷ 44.25 で使用量を逆算
-  //   (0円にすると料金の全額が削減額になり大きく見せすぎるため。メーカー版の導入前単価で戻すのが控えめ)
+  // 計算(kouji.sim_calc_model と同じ式。保存前の試算表示用。migrations/012)
+  //   移行上限 C = 1台あたりの移行上限 × 台数 × 生活パターンの係数(小数1桁)
+  //   導入後 = round(固定費 + 蓄電池単価 × min(使用量, C) + 通常単価 × max(0, 使用量 − C) − キャンペーン割引)、0円未満は0円
+  //   使用量が未入力・0 の月(料金 > 0)は 料金 ÷ 44.25 で使用量を逆算(010 と同じ)。料金0円の月は導入後も0円
   // =====================================================================
-  function calc(monthly, price, unit, scen) {
-    // 丸めの誤差をサーバー(numeric)とそろえるため、整数で掛け算してから1回だけ割る
-    var u100 = Math.round(Number(unit) * 100), b100 = Math.round(UNIT_PRICE_BEFORE * 100);
+  function calc(monthly, price, units, coef, model, scen) {
+    // 丸めの誤差をサーバー(numeric)とそろえるため、整数(1/1000円)で計算してから1回だけ割る
+    var b100 = Math.round(UNIT_PRICE_BEFORE * 100);
+    var fx100 = Math.round(Number(model.fixed_fee) * 100), bat100 = Math.round(Number(model.unit_price_battery) * 100),
+        nor100 = Math.round(Number(model.unit_price_normal) * 100),
+        camp100 = model.campaign_on ? Math.round(Number(model.campaign_amount) * 100) : 0;
+    var cap10 = Math.round(Math.round(Number(model.shift_cap_per_unit) * 10) * Number(units) * Math.round(Number(coef) * 100) / 100);
     var before = 0, after = 0, months = [];
     monthly.slice().sort(function (a, b) { return a.m - b.m; }).forEach(function (x) {
       var b = Number(x.fee), k = x.kwh == null || x.kwh === '' ? null : Number(x.kwh), a, d = false;
       if (!(b > 0)) a = 0;
-      else if (k == null || !(k > 0)) {
-        d = true;
-        k = Math.round(b * 1000 / b100) / 10;
-        a = Math.round(b * u100 / b100);
-      } else a = Math.round(Math.round(k * 10) * u100 / 1000);
+      else {
+        if (k == null || !(k > 0)) { d = true; k = Math.round(b * 1000 / b100) / 10; }
+        var k10 = Math.round(k * 10);
+        var t = fx100 * 10 + bat100 * Math.min(k10, cap10) + nor100 * Math.max(0, k10 - cap10) - camp100 * 10;
+        a = t > 0 ? Math.round(t / 1000) : 0;
+      }
       before += b; after += a;
       months.push({ m: x.m, kwh: k, kwh_derived: d, before: b, after: a, saving: b - a });
     });
@@ -456,9 +527,30 @@
       }
       return { rate: r, cum15: c15, cum20: c20, net15: c15 - price, net20: c20 - price, payback_years: pb == null ? null : Math.round(pb * 10) / 10 };
     });
-    return { method: 'unit_price', before_year: before, after_year: after, saving_year: s,
+    return { method: 'shift_cap', before_year: before, after_year: after, saving_year: s,
       saving_rate: before > 0 ? Math.round(s / before * 10000) / 10000 : null,
-      unit_price_after: Number(unit), unit_price_before_fallback: UNIT_PRICE_BEFORE, purchase_price: price, months: months, scenarios: scenarios };
+      fixed_fee: Number(model.fixed_fee), unit_price_battery: Number(model.unit_price_battery), unit_price_normal: Number(model.unit_price_normal),
+      shift_cap_per_unit: Number(model.shift_cap_per_unit), units: Number(units), shift_coef: Number(coef), shift_cap: cap10 / 10,
+      campaign_on: !!model.campaign_on, campaign_amount: Number(model.campaign_amount),
+      unit_price_before_fallback: UNIT_PRICE_BEFORE, purchase_price: price, months: months, scenarios: scenarios };
+  }
+  // 設定(サーバーから受け取った settings)から計算の設定を取り出す。012 実行前で値が無ければ null
+  function modelOf(s) {
+    if (!s || s.fixed_fee == null || s.unit_price_battery == null || s.unit_price_normal == null || s.shift_cap_per_unit == null) return null;
+    return { fixed_fee: Number(s.fixed_fee), unit_price_battery: Number(s.unit_price_battery), unit_price_normal: Number(s.unit_price_normal),
+      shift_cap_per_unit: Number(s.shift_cap_per_unit), campaign_on: s.campaign_on === true, campaign_amount: Number(s.campaign_amount || 0) };
+  }
+  function modelSame(a, b) {
+    if (!a || !b) return false;
+    var eq = function (x, y) { return Math.abs(Number(x) - Number(y)) < 1e-9; };
+    return eq(a.fixed_fee, b.fixed_fee) && eq(a.unit_price_battery, b.unit_price_battery) && eq(a.unit_price_normal, b.unit_price_normal) &&
+      eq(a.shift_cap_per_unit, b.shift_cap_per_unit) && (a.campaign_on !== false) === (b.campaign_on !== false) &&
+      (a.campaign_on === false || eq(a.campaign_amount, b.campaign_amount));
+  }
+  function campTxt(m) { return m && m.campaign_on === true ? '適用(月' + yen(m.campaign_amount) + '引き)' : '適用なし'; }
+  function modelTxt(m) {
+    return '固定費 ' + yen(m.fixed_fee) + '/月・蓄電池単価 ' + unitTxt(m.unit_price_battery) + '・通常単価 ' + unitTxt(m.unit_price_normal) +
+      '・移行上限 ' + num(m.shift_cap_per_unit) + 'kWh/月(1台)・キャンペーン ' + campTxt(m);
   }
   // 一覧の「回収年数」に使うシナリオ(上昇率3%。無ければ真ん中)
   function mainScenario(list) {
@@ -531,21 +623,37 @@
     });
   }
   function settingsCard() {
-    var s = settings || { scenario_rates: [0, 0.03, 0.05], unit_price_after: DEFAULT_UNIT_AFTER };
+    var s = settings || { scenario_rates: [0, 0.03, 0.05] };
+    var m = modelOf(s), ready = !!m;
+    m = m || DEFAULT_MODEL;
     var sc = (s.scenario_rates || []).slice(0, 5);
     while (sc.length < 3) sc.push('');
     var pv = function (r) { return r === '' || r == null ? '' : String(Math.round(Number(r) * 10000) / 100); };
+    var fld = function (name, label, val, max, hint) {
+      return '<label class="field"><span>' + label + '</span><input name="' + name + '" type="text" inputmode="decimal" maxlength="' + max + '" autocomplete="off" value="' + esc(val) + '">' +
+        (hint ? '<span class="hint">' + hint + '</span>' : '') + '</label>';
+    };
     return '<details class="card no-print" style="margin-bottom:16px"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:800">計算の設定(オーナーだけが変更できます)</summary>' +
       '<form id="stf" novalidate style="margin-top:8px">' +
-      '<p class="small muted" style="margin-top:0">今の設定: 上昇率 <b>' + (s.scenario_rates || []).map(pct).join('・') + '</b> / 導入後単価 <b>' + unitTxt(s.unit_price_after) + '</b>' +
-      (s.updated_at ? '(' + dt(s.updated_at) + ' 更新)' : '') + '<br>導入後の電気料金 = 使用量(kWh)× 導入後単価 で計算します。削減率は計算の結果として出ます。' +
+      (ready ? '' : '<div class="notice warn">データベースの更新(migrations/012)がまだのため、今の設定を読み込めませんでした。下の欄は初期値です。</div>') +
+      '<p class="small muted" style="margin-top:0">今の設定: 上昇率 <b>' + (s.scenario_rates || []).map(pct).join('・') + '</b>' +
+      (ready ? ' / ' + esc(modelTxt(m)) : '') + (s.updated_at ? '(' + dt(s.updated_at) + ' 更新)' : '') +
+      '<br>導入後の電気料金(月)= 固定費 + 蓄電池単価 × 移行上限までの使用量 + 通常単価 × 移行上限を超えた使用量 − キャンペーン割引。' +
+      '移行上限 = 1台あたりの移行上限 × 台数 × 生活パターンの係数(標準型1.00・昼間在宅型0.85・夜型生活型1.03)。' +
       '代理店の画面には設定欄を出しません。変更すると、これから保存するシミュレーションに使われます(保存済みのものは保存した時点の値のまま。開いて保存し直すと新しい値で計算し直します)。</p>' +
       '<div class="field"><span style="display:block;font-weight:700;margin-bottom:4px">電気料金の上昇率シナリオ(%/年・空欄は使わない)</span>' +
       '<div class="grid2" style="grid-template-columns:repeat(' + sc.length + ',minmax(0,1fr));gap:8px">' +
       sc.map(function (r, i) { return '<input name="sc" type="text" inputmode="decimal" maxlength="5" aria-label="シナリオ' + (i + 1) + '" value="' + pv(r) + '">'; }).join('') +
       '</div></div>' +
-      '<label class="field"><span>導入後単価(円/kWh)</span><input name="up" type="text" inputmode="decimal" maxlength="6" value="' + esc(s.unit_price_after == null ? '' : Number(s.unit_price_after)) + '">' +
-      '<span class="hint">JEPX等の市場価格に基づく試算単価(メーカー版は平均 約26.96円/kWh)</span></label>' +
+      '<div class="cols2">' +
+      fld('ff', '固定費(円/月)', m.fixed_fee, 8, '初期値 1,732') +
+      fld('ub', '蓄電池単価(円/kWh)', m.unit_price_battery, 6, '移行上限まで。初期値 24.14(供給管理費3円/kWhを含む)') +
+      fld('un', '通常単価(円/kWh)', m.unit_price_normal, 6, '移行上限を超えた分。初期値 28.00') +
+      fld('cap', '移行上限(kWh/月・1台)', m.shift_cap_per_unit, 6, '台数に比例。初期値 443') +
+      '</div>' +
+      '<div class="field"><span style="display:block;font-weight:700;margin-bottom:4px">キャンペーン割引</span>' +
+      '<label class="chk"><input name="con" type="checkbox"' + (m.campaign_on ? ' checked' : '') + '> 適用する</label></div>' +
+      fld('ca', 'キャンペーン割引(円/月)', m.campaign_amount, 6, '初期値 2,000') +
       '<button class="btn primary block" id="sts" type="submit">設定を保存する</button></form></details>';
   }
   function bindSettings() {
@@ -560,12 +668,19 @@
         if (isNaN(v) || v > 20) bad = true; else arr.push(Math.round(v * 100) / 10000);
       });
       if (bad || !arr.length) { toast('上昇率は 0〜20 の%で1つ以上入力してください(例: 0・3・5)', true); return; }
-      var up = parseNum(f.elements.up.value);
-      if (up == null || isNaN(up) || up > 100 || Math.round(up * 100) <= 0) { toast('導入後単価は 0 より大きく 100 以下の円/kWhで入力してください(例: 26.96)', true); return; }
-      up = Math.round(up * 100) / 100;
-      if (!confirm('上昇率 ' + arr.map(pct).join('・') + '、導入後単価 ' + unitTxt(up) + ' に変更します。代理店のこれからの試算にも使われます。よろしいですか?')) return;
+      var rd = function (n, dig) { var v = parseNum(f.elements[n].value); return v == null || isNaN(v) ? null : Math.round(v * Math.pow(10, dig)) / Math.pow(10, dig); };
+      var m = { fixed_fee: rd('ff', 2), unit_price_battery: rd('ub', 2), unit_price_normal: rd('un', 2), shift_cap_per_unit: rd('cap', 1),
+        campaign_on: f.elements.con.checked, campaign_amount: rd('ca', 0) };
+      var err = null;
+      if (m.fixed_fee == null || m.fixed_fee > 99999) err = '固定費は 0〜99,999 の円/月で入力してください(例: 1732)';
+      else if (m.unit_price_battery == null || !(m.unit_price_battery > 0) || m.unit_price_battery > 100) err = '蓄電池単価は 0 より大きく 100 以下の円/kWhで入力してください(例: 24.14)';
+      else if (m.unit_price_normal == null || !(m.unit_price_normal > 0) || m.unit_price_normal > 100) err = '通常単価は 0 より大きく 100 以下の円/kWhで入力してください(例: 28)';
+      else if (m.shift_cap_per_unit == null || !(m.shift_cap_per_unit > 0) || m.shift_cap_per_unit > 9999) err = '移行上限は 0 より大きく 9,999 以下の kWh/月で入力してください(例: 443)';
+      else if (m.campaign_amount == null || m.campaign_amount > 99999) err = 'キャンペーン割引は 0〜99,999 の円/月で入力してください(例: 2000)';
+      if (err) { toast(err, true); return; }
+      if (!confirm('上昇率 ' + arr.map(pct).join('・') + '、' + modelTxt(m) + ' に変更します。代理店のこれからの試算にも使われます。よろしいですか?')) return;
       b.disabled = true; b.textContent = '保存中…';
-      api.saveSettings(arr, up).then(function (s) {
+      api.saveSettings(arr, m).then(function (s) {
         settings = s; toast('設定を保存しました'); renderList();
       }).catch(function (e) { b.disabled = false; b.textContent = '設定を保存する'; onError(e, '設定を保存できませんでした'); });
     });
@@ -621,7 +736,8 @@
   function blankDraft() {
     var d = new Date(); var bm = d.getMonth() === 0 ? 12 : d.getMonth(); // 先月
     return { id: uuid(), isNew: true, lead_id: null, customer_name: '', area: '', contract_capacity: '', plan: '', units: 1,
-      purchase_price: DEFAULT_PRICE, base_month: bm, base_fee: null, base_kwh: null, monthly: null, note: '' };
+      purchase_price: DEFAULT_PRICE, base_month: bm, base_fee: null, base_kwh: null, monthly: null, note: '',
+      time_ratio: ratioOf(PATTERNS[0].r) };
   }
   function draftFromSim(s, asCopy) {
     var d = {
@@ -629,7 +745,10 @@
       customer_name: asCopy ? String(s.customer_name || '').slice(0, 96) + '(複製)' : s.customer_name,
       area: s.area, contract_capacity: s.contract_capacity, plan: s.plan, units: s.units,
       purchase_price: s.purchase_price, base_month: s.base_month, base_fee: s.base_fee, base_kwh: s.base_kwh,
-      monthly: (s.monthly || []).map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: !!x.est, fill: x.fill || null }; }), note: s.note || ''
+      monthly: (s.monthly || []).map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: !!x.est, fill: x.fill || null }; }), note: s.note || '',
+      // 012 より前の保存分は時間帯比率が無いので標準型(1:2:1:6)で開く
+      time_ratio: s.time_ratio && typeof s.time_ratio === 'object' ? ratioOf(ratioArr(s.time_ratio)) : ratioOf(PATTERNS[0].r),
+      noRatio: !(s.time_ratio && typeof s.time_ratio === 'object')
     };
     return d;
   }
@@ -675,11 +794,13 @@
     }
     var fmtKwh = function (v) { return v == null ? '' : String(v); };
     var s = settings || {};
+    var model = modelOf(s);
     var title = d.copy ? 'シミュレーションの複製' : (d.isNew ? '新しいシミュレーション' : 'シミュレーションの修正');
     app.innerHTML = header() + '<div class="no-print">' + homeBtn() +
       '<h1>' + title + '</h1>' +
       '<p class="sub">電気料金の上昇率は <b>' + ((s.scenario_rates || []).map(pct).join('・') || '—') +
-      '</b> です(上昇率はメディコムが設定。この画面では変えられません)。導入後の電気料金は 使用量(kWh)× 導入後単価 <b>' + unitTxt(s.unit_price_after) + '</b> で計算します。</p>' +
+      '</b>、キャンペーン割引は <b>' + (model ? campTxt(model) : '—') + '</b> です(計算の前提はメディコムが設定。この画面では変えられません)。' +
+      '導入後の電気料金は、月の使用量と生活パターンから計算します。</p>' +
       '<form id="sf" class="card" novalidate>' +
       '<h2>お客様</h2>' +
       '<label class="field"><span>お客様氏名 *</span><input name="customer_name" type="text" maxlength="100" autocomplete="off" value="' + esc(d.customer_name) + '"></label>' +
@@ -714,6 +835,19 @@
       '<div class="acts"><button class="btn small ghost" id="clr" type="button">月ごとの入力をすべて消す</button></div>' +
       '</div>' +
       '<div class="msum" id="msum" aria-live="polite"></div><p class="hint" id="mnote" style="margin-top:0"></p>' +
+
+      '<h2 style="margin-top:16px">生活パターン(時間帯ごとの電気の使い方)</h2>' +
+      '<p class="small muted" style="margin-top:0">近いパターンを選ぶか、4つの時間帯の比率を直接入れてください(合計が10でなくても構いません)。比率によって、蓄電池でまかなえる使用量(移行上限)が変わります。</p>' +
+      (d.noRatio && !d.isNew ? '<div class="notice warn">この試算は生活パターンを入れる前に保存したものです。標準型(1:2:1:6)で開いています。</div>' : '') +
+      '<div class="seg pat" role="group" aria-label="生活パターン">' + PATTERNS.map(function (p) {
+        return '<button type="button" data-pat="' + p.code + '">' + p.name + '<small>' + p.r.join(':') + '</small></button>';
+      }).join('') + '</div>' +
+      '<div class="trgrid">' + SLOTS.map(function (sl) {
+        var v = d.time_ratio[sl.k];
+        return '<label class="field"><span>' + sl.label + '<small>' + sl.time + '</small></span><input name="tr_' + sl.k + '" type="text" inputmode="decimal" maxlength="5" autocomplete="off" value="' + esc(v == null ? '' : v) + '"></label>';
+      }).join('') + '</div>' +
+      '<div class="capbox" id="capbox" aria-live="polite"></div>' +
+
       '<label class="field" style="margin-top:12px"><span>メモ(任意・提案書には出ません)</span><textarea name="note" rows="2" maxlength="1000">' + esc(d.note) + '</textarea></label>' +
       '<div class="acts"><button class="btn" id="pv" type="button">試算する(保存しない)</button><button class="btn primary" id="sv" type="submit">保存する</button></div>' +
       '</form>' +
@@ -746,7 +880,7 @@
     function refresh() {
       var area = f.elements.area.value;
       var b = st.built = buildMonths(inputsNow(), area);
-      Array.prototype.forEach.call(f.querySelectorAll('.seg button'), function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-mode') === st.mode)); });
+      Array.prototype.forEach.call(f.querySelectorAll('.seg button[data-mode]'), function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-mode') === st.mode)); });
       document.getElementById('pane_auto').hidden = st.mode !== 'auto';
       document.getElementById('pane_each').hidden = st.mode !== 'each';
       if (st.mode === 'each') {
@@ -792,7 +926,45 @@
       st.auto.m = Number(f.elements.base_month.value);
       st.auto.fee = a.v; st.auto.feeBad = a.bad; st.auto.kwh = k.v; st.auto.kwhBad = k.bad;
     }
-    drawEach(); refresh(); ppHint();
+    // 生活パターン: 入力欄の比率を読む。{ tr: {night,…}|null, bad: 読めない欄があるか, zero: 合計0か }
+    function readRatio() {
+      var arr = [], bad = false;
+      SLOTS.forEach(function (sl) {
+        var v = parseNum(f.elements['tr_' + sl.k].value);
+        if (v == null) arr.push(0);                 // 空欄は 0
+        else if (isNaN(v) || v > 100) { bad = true; arr.push(0); }
+        else arr.push(Math.round(v * 10) / 10);
+      });
+      var tr = ratioOf(arr);
+      return { tr: tr, bad: bad, zero: !bad && !(arr.reduce(function (a, b) { return a + b; }, 0) > 0) };
+    }
+    function refreshRatio() {
+      var rr = readRatio(), ex = rr.bad ? null : exactPattern(rr.tr), np = rr.bad || rr.zero ? null : nearestPattern(rr.tr);
+      Array.prototype.forEach.call(f.querySelectorAll('.pat button'), function (x) { x.setAttribute('aria-pressed', String(!!ex && x.getAttribute('data-pat') === ex.code)); });
+      var box = document.getElementById('capbox');
+      if (rr.bad) { box.innerHTML = '時間帯の比率は 0〜100 の数字で入れてください(空欄は 0 とみなします)。'; return; }
+      if (rr.zero) { box.innerHTML = '時間帯の比率は、どれか1つ以上を0より大きくしてください。'; return; }
+      var units = parseInt(String(f.elements.units.value).normalize('NFKC'), 10);
+      var capTxt = '';
+      if (model && units >= 1 && units <= 99) {
+        var cap10 = Math.round(Math.round(model.shift_cap_per_unit * 10) * units * Math.round(np.coef * 100) / 100);
+        capTxt = '<br>移行上限 <b>' + num(cap10 / 10) + 'kWh/月</b>(' + num(model.shift_cap_per_unit) + 'kWh × ' + units + '台 × 係数' + np.coef.toFixed(2) + ')';
+      }
+      box.innerHTML = (ex ? '<b>' + ex.name + '</b>(' + ex.r.join(':') + ')' : '自由入力 <b>' + esc(ratioTxt(rr.tr)) + '</b> → 最も近い<b>' + np.name + '</b>(' + np.r.join(':') + ')の係数を使います') +
+        ' 係数 <b>' + np.coef.toFixed(2) + '</b>' + capTxt +
+        (patternDist(rr.tr, np) > FAR_DIST ? '<br><span class="neg">入力した比率は3つのパターンから離れているため、移行上限が実際より大きく出て、削減額を多めに見積もるおそれがあります。</span>' : '');
+    }
+    Array.prototype.forEach.call(f.querySelectorAll('.pat button'), function (btn) {
+      btn.addEventListener('click', function () {
+        var p = patternBy(btn.getAttribute('data-pat'));
+        SLOTS.forEach(function (sl, i) { f.elements['tr_' + sl.k].value = p.r[i]; });
+        refreshRatio();
+      });
+    });
+    SLOTS.forEach(function (sl) { f.elements['tr_' + sl.k].addEventListener('input', refreshRatio); });
+    f.elements.units.addEventListener('input', refreshRatio);
+
+    drawEach(); refresh(); ppHint(); refreshRatio();
 
     f.elements.purchase_price.addEventListener('input', ppHint);
     f.elements.area.addEventListener('change', refresh);
@@ -805,7 +977,7 @@
       else { var k = readKwh(i.value); e.kwh = k.v; e.kwhBad = k.bad; }
       refresh();
     });
-    Array.prototype.forEach.call(f.querySelectorAll('.seg button'), function (btn) {
+    Array.prototype.forEach.call(f.querySelectorAll('.seg button[data-mode]'), function (btn) {
       btn.addEventListener('click', function () {
         var to = btn.getAttribute('data-mode'); if (to === st.mode) return;
         if (st.mode === 'auto') readAuto();
@@ -886,6 +1058,12 @@
           return o;
         })
       };
+      // 生活パターン(012)。time_pattern は比率がボタンのパターンと同じ割合ならその記号、違えば custom(サーバーでも確かめる)
+      var rr = readRatio();
+      if (!rr.bad && !rr.zero) {
+        var ex = exactPattern(rr.tr);
+        p.time_ratio = rr.tr; p.time_pattern = ex ? ex.code : 'custom';
+      }
       var err = null;
       if (!p.customer_name) err = 'お客様氏名を入力してください';
       else if (AREAS.indexOf(p.area) < 0) err = 'エリアを選んでください';
@@ -894,17 +1072,21 @@
       else if (!(p.units >= 1 && p.units <= 99)) err = '台数は1〜99で入力してください';
       else if (p.purchase_price == null || p.purchase_price < 1 || p.purchase_price > 999999999) err = '購入価格を円で入力してください(例: 2,000,000)';
       else if (eerr) err = eerr;
+      else if (rr.bad) err = '時間帯の比率は 0〜100 の数字で入力してください';
+      else if (rr.zero) err = '時間帯の比率は、どれか1つ以上を0より大きくしてください';
       if (err) { toast(err, true); return null; }
       p.units = String(p.units);
       return p;
     }
     document.getElementById('pv').addEventListener('click', function () {
       var p = collect(); if (!p) return;
-      var unit = Number(s.unit_price_after), scen = (s.scenario_rates || []).map(Number);
-      if (!(unit > 0) || !scen.length) { toast('計算の設定を読み込めませんでした。ページを読み込み直してください', true); return; }
+      var scen = (s.scenario_rates || []).map(Number);
+      if (!model || !scen.length) { toast('計算の設定を読み込めませんでした(データベースの更新待ちの場合はメディコムにご連絡ください)。ページを読み込み直してください', true); return; }
+      var np = nearestPattern(p.time_ratio), units = Number(p.units);
       var view = { customer_name: p.customer_name, area: p.area, contract_capacity: p.contract_capacity, plan: p.plan, units: p.units,
         purchase_price: p.purchase_price, base_month: p.base_month, base_fee: p.base_fee, base_kwh: p.base_kwh, monthly: p.monthly,
-        unit_price_snapshot: unit, result: calc(p.monthly, p.purchase_price, unit, scen), preview: true,
+        time_ratio: p.time_ratio, time_pattern: p.time_pattern, shift_pattern: np.code, shift_coef: np.coef, model_snapshot: model,
+        result: calc(p.monthly, p.purchase_price, units, np.coef, model, scen), preview: true,
         issuer: mode === 'owner' ? '株式会社メディコム' : agencyName };
       var pv = document.getElementById('preview');
       pv.innerHTML = '<div class="notice warn no-print">試算です(まだ保存していません)。保存すると、メディコムの設定でもう一度計算して保存します。</div>' + reportHtml(view) +
@@ -945,9 +1127,18 @@
     var hasFill = (v.monthly || []).some(function (x) { return !x.est && x.fill; });
     // 推計に使った季節指数のエリア(011 以降の保存分と試算。それより前の保存分は記録が無い)
     var seasonArea = ((v.monthly || []).filter(function (x) { return x.est && x.season; })[0] || {}).season || null;
-    // 単価方式(010 以降)か、009 の削減率方式で保存した分か
-    var unitMode = r.method === 'unit_price' || v.unit_price_snapshot != null;
+    // 計算の方式: 'model' = 移行上限方式(012 以降) / 'unit' = 単価方式(010・011 で保存した分) / 'rate' = 削減率方式(009 で保存した分)
+    var meth = r.method === 'shift_cap' ? 'model' : (r.method === 'unit_price' || v.unit_price_snapshot != null ? 'unit' : 'rate');
+    var unitMode = meth !== 'rate';   // 使用量の列は計算に使った値(逆算した月は kwh_derived)
     var unit = v.unit_price_snapshot != null ? v.unit_price_snapshot : r.unit_price_after;
+    // 移行上限方式の前提(保存分は保存した時点の値。結果にも同じ値が入っている)
+    var md = meth === 'model' ? (v.model_snapshot || r) : null;
+    var tpat = meth === 'model' ? patternBy(v.time_pattern) : null;
+    var spat = meth === 'model' ? patternBy(v.shift_pattern || r.shift_pattern) : null;
+    var coef = r.shift_coef != null ? Number(r.shift_coef) : (v.shift_coef != null ? Number(v.shift_coef) : null);
+    var ratioLabel = meth !== 'model' || !v.time_ratio ? '' : (tpat
+      ? tpat.name + '(' + ratioTxt(v.time_ratio) + ')'
+      : '自由入力(' + ratioTxt(v.time_ratio) + ')' + (spat ? '→ 最も近い' + spat.name + 'の係数' : ''));
     var fb = r.unit_price_before_fallback || UNIT_PRICE_BEFORE;
     // 導入後が導入前を上回る月もあるので、棒の長さは両方の最大で決める
     var max = Math.max.apply(null, months.map(function (x) { return Math.max(x.before, x.after); }).concat([1]));
@@ -1003,7 +1194,9 @@
       '<div class="rp-kpi"><span>導入後</span><b>' + yen(r.after_year) + '</b></div>' +
       '<div class="rp-kpi hl"><span>削減額</span><b>' + yen(r.saving_year) + '</b></div>' +
       '<div class="rp-kpi hl"><span>削減率</span><b>' + (r.saving_rate == null ? '—' : pct(r.saving_rate)) + '</b></div>' +
-      '</div></section>' +
+      '</div>' +
+      (meth === 'model' ? '<p class="rp-src" style="margin:6px 0 0">時間帯の比率 <b>' + esc(ratioLabel) + '</b> / 移行上限 <b>' + num(r.shift_cap) + 'kWh/月</b> / キャンペーン割引 <b>' + campTxt(md) + '</b></p>' : '') +
+      '</section>' +
 
       // 印刷では上昇率別の結果を1枚目(初年度の結果の下)に出す。画面は従来どおり月別の表の後
       '<section class="print-only">' + scenHtml + '</section>' +
@@ -1043,7 +1236,13 @@
       '<dt>台数</dt><dd>' + esc(v.units) + '台</dd>' +
       '<dt>購入価格</dt><dd>' + yen(v.purchase_price) + '</dd>' +
       '<dt>電気料金の入力</dt><dd>' + srcTxt + '</dd>' +
-      (unitMode
+      (meth === 'model'
+        ? '<dt>時間帯の比率</dt><dd>' + esc(ratioLabel) + '<br><span class="small muted">ナイト23〜7時 : リビング朝7〜10時 : デイ10〜17時 : リビング夜17〜23時</span></dd>' +
+          '<dt>移行上限</dt><dd>' + num(r.shift_cap) + 'kWh/月(' + num(md.shift_cap_per_unit) + 'kWh × ' + esc(v.units) + '台 × 係数' + (coef == null ? '—' : coef.toFixed(2)) + ')</dd>' +
+          '<dt>導入後の料金</dt><dd>固定費 ' + yen(md.fixed_fee) + ' + ' + unitTxt(md.unit_price_battery) + ' × 移行上限までの使用量 + ' +
+          unitTxt(md.unit_price_normal) + ' × 移行上限を超えた使用量' + (md.campaign_on ? ' − キャンペーン割引' : '') + '(月ごと)</dd>' +
+          '<dt>キャンペーン</dt><dd>' + campTxt(md) + '</dd>'
+        : meth === 'unit'
         ? '<dt>導入後単価</dt><dd>' + unitTxt(unit) + '(導入後の料金 = 使用量 × 導入後単価)</dd>'
         : '<dt>削減率</dt><dd>' + pct(v.reduction_rate_snapshot != null ? v.reduction_rate_snapshot : r.reduction_rate) + '(導入後の料金 = 導入前 ×(1 − 削減率))</dd>') +
       '<dt>上昇率</dt><dd>' + (r.scenarios || []).map(function (x) { return '年' + pct(x.rate); }).join(' / ') + '</dd>' +
@@ -1051,7 +1250,20 @@
 
       '<section><h3>ご注意</h3><ul class="rp-notes">' +
       '<li>この試算は削減額を保証するものではありません。実際の削減額は、ご使用状況・天候・電気料金の制度や単価の変更などにより変わります。</li>' +
-      (unitMode
+      (meth === 'model'
+        ? '<li>導入後の電気料金は、月の使用量のうち移行上限(蓄電池でまかなえる量の目安)までを蓄電池単価 ' + unitTxt(md.unit_price_battery) +
+          '、超えた分を通常単価 ' + unitTxt(md.unit_price_normal) + ' で計算し、固定費 ' + yen(md.fixed_fee) + '/月を加えた試算です' +
+          '(単価は供給管理費を含む前提)。単価は試算のための前提であり、導入後の電気料金や単価を保証するものではありません。' +
+          '導入後の料金は使用量から計算し、導入前の電気料金の額には左右されません。' +
+          (hasDerived ? '使用量の分からない月は、電気料金 ÷ ' + fb + '円/kWh で使用量を見積もっています。' : '') + '</li>' +
+          '<li>移行上限は台数と生活パターン(時間帯ごとの使用量の比率)で変わります。生活パターンによる違いは、代表的な3つのパターン' +
+          '(標準型1:2:1:6・昼間在宅型1:2:4:3・夜型生活型2:1:1:6)の係数で近似しており、' +
+          (tpat ? '' : '入力した比率に最も近いパターンの係数を使っています。') + '実際の移行量とは異なる場合があります。</li>' +
+          (md.campaign_on
+            ? '<li>導入後の電気料金にはキャンペーン割引(月' + yen(md.campaign_amount) + ')を含めています。キャンペーンの期間・条件はご契約の内容をご確認ください。</li>'
+            : '<li>キャンペーン割引は含めていません。</li>')
+        : '') +
+      (meth === 'unit'
         ? '<li>導入後の電気料金は、JEPX(日本卸電力取引所)等の市場価格に基づく試算単価 ' + unitTxt(unit) + ' に月々の使用量を掛けて計算しています。' +
           'この単価は試算のための前提であり、導入後の電気料金や単価を保証するものではありません。市場価格の動きやご契約の内容により変わります。' +
           (hasDerived ? '使用量の分からない月は、電気料金 ÷ ' + fb + '円/kWh で使用量を見積もっています。' : '') + '</li>'
@@ -1090,11 +1302,17 @@
     var st = settings || {};
     var same = function (a, b) { return Math.abs(Number(a) - Number(b)) < 1e-9; };
     var cur = (st.scenario_rates || []).map(Number), snap = (s.scenario_snapshot || []).map(Number);
-    // 009 の削減率方式で保存した分(unit_price_snapshot が null)は「方式が古い」、単価方式の分は単価・上昇率が今の設定と違えば知らせる
-    var oldMethod = s.unit_price_snapshot == null;
-    var changed = !oldMethod && st.unit_price_after != null && (!same(st.unit_price_after, s.unit_price_snapshot) || cur.length !== snap.length ||
+    // 012 より前の方式(009 削減率方式・010/011 単価方式)で保存した分は「方式が古い」、移行上限方式の分は設定が今と違えば知らせる
+    var r0 = s.result || {};
+    var isModel = r0.method === 'shift_cap';
+    var oldKind = isModel ? null : (r0.method === 'unit_price' || s.unit_price_snapshot != null ? 'unit' : 'rate');
+    var curModel = modelOf(st), snapModel = s.model_snapshot || (isModel ? r0 : null);
+    var changed = isModel && curModel && (!modelSame(curModel, snapModel) || cur.length !== snap.length ||
       cur.some(function (x, i) { return !same(x, snap[i]); }));
-    var redo = mine ? '「修正する」から保存し直すと、今の設定で計算し直します。' : '';
+    var redo = mine ? '「修正する」から保存し直すと、今の計算方式・設定で計算し直します。' : '';
+    var oldTxt = oldKind === 'unit'
+      ? '使用量 × 導入後単価 ' + unitTxt(s.unit_price_snapshot != null ? s.unit_price_snapshot : r0.unit_price_after)
+      : '削減率 ' + (s.reduction_rate_snapshot != null ? pct(s.reduction_rate_snapshot) : '—') + ' を前提';
     var acts = '<div class="acts no-print">' +
       '<button class="btn primary" id="pr" type="button">印刷 / PDF保存</button>' +
       (mine ? '<a class="btn" href="#/s/' + esc(s.id) + '/edit">修正する</a>' : '') +
@@ -1105,10 +1323,10 @@
       (owner && !mine ? '<div class="notice warn">代理店「' + esc(s.agency_name || '') + '」のシミュレーションです(閲覧のみ。「複製する」でオーナーの分として使えます)。</div>' : '') +
       (s.lead_no ? '<p class="small muted">商談No.' + esc(s.lead_no) + 'と紐付け</p>' : '') +
       (s.note ? '<p class="small" style="overflow-wrap:anywhere">メモ: ' + esc(s.note) + '</p>' : '') +
-      (oldMethod ? '<div class="notice warn">この試算は以前の計算方式(削減率 ' + (s.reduction_rate_snapshot != null ? pct(s.reduction_rate_snapshot) : '—') +
-        ' を前提)で計算しています。今は 使用量 × 導入後単価' + (st.unit_price_after != null ? '(' + unitTxt(st.unit_price_after) + ')' : '') + ' で計算します。' + redo + '</div>' : '') +
-      (changed ? '<div class="notice warn">この試算は保存した時点の設定(導入後単価 ' + unitTxt(s.unit_price_snapshot) + '・上昇率 ' + snap.map(pct).join('・') + ')で計算しています。今の設定は導入後単価 ' +
-        unitTxt(st.unit_price_after) + '・上昇率 ' + cur.map(pct).join('・') + 'です。' + redo + '</div>' : '') +
+      (oldKind ? '<div class="notice warn">この試算は以前の計算方式(' + esc(oldTxt) + ')で計算しています。' +
+        '今は 固定費 + 蓄電池単価・通常単価 × 使用量(移行上限で分ける)で計算します。' + redo + '</div>' : '') +
+      (changed ? '<div class="notice warn">この試算は保存した時点の設定(' + esc(modelTxt(snapModel)) + '・上昇率 ' + snap.map(pct).join('・') + ')で計算しています。' +
+        '今の設定は ' + esc(modelTxt(curModel)) + '・上昇率 ' + cur.map(pct).join('・') + 'です。' + redo + '</div>' : '') +
       acts + '</div>' +
       '<div class="sim-out" style="margin-top:12px">' + reportHtml(s) + '</div>' +
       '<div class="no-print" style="margin-top:16px">' + acts.replace(/id="(pr|cp|dl)"/g, 'id="$1b"') + homeBtn() + '</div>';
