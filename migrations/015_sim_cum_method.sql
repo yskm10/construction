@@ -1,45 +1,58 @@
 -- =====================================================================
--- 015_sim_cum_method.sql  累計削減額・差引後・回収年数の計算方式(メーカー方式 / 対称前提)と劣化率
+-- 015_sim_cum_method.sql  累計削減額・差引後・回収年数の計算方式(メーカー方式 / 対称前提)と劣化(経験式)
 --
 -- 森さん決定(2026-12-22)。基本的にメーカー版に合わせる。
 --   ・メーカー版は上昇率シナリオで「導入後の電気料金は初年度の金額で20年間固定、導入しない場合の電気料金だけが上昇する」
 --     非対称の前提で累計を出している。これを既定(manufacturer)にする。対称前提(symmetric)も選択肢として残す。
---   ・メーカー版は年ごとに削減額が少しずつ減る(劣化率)。龍園ケースの実測: 初年度削減 131,385円、上昇率0%の20年累計
---     2,619,039円(単純20倍 2,627,700円より 8,661円少ない)= 年 約0.035%。劣化率 d(既定 0.00035)を設定に追加する。
+--   ・メーカー版は年ごとに導入後の電気料金が少しずつ増える(劣化)。【同日改訂】最初は「削減額に (1 − 劣化率)^(n−1) を掛ける」
+--     年率(既定 0.035%)にしていたが、実測で劣化は削減額全体ではなく使用量で決まる導入後料金の増加だったため、経験式に置き換えた。
 --
---   記号: B = 導入前の年額、A = 導入後の年額、S = B − A(初年度の削減額)、r = 上昇率、d = 劣化率、q = 1 − d、g = (1+r) × q
---         G(x, n) = 1 + x + … + x^(n−1) = (x^n − 1) ÷ (x − 1)(x = 1 は n)
---   劣化率(両方式共通): n年目の削減額に q^(n−1) を掛ける(1年目は初年度の削減額のまま)
---   symmetric(対称前提):
---     n年目の削減額 = S × (1+r)^(n−1) × q^(n−1)
---     n年累計 = S × G(g, n)(d = 0 なら 009〜014 と同じ S × ((1+r)^n − 1) ÷ r、r = 0 は S × n)
---     回収年数 = ln(1 + (g − 1) × 購入価格 ÷ S) ÷ ln(g)(g = 1 は 購入価格 ÷ S。S ≦ 0、または g < 1 で累計の上限
---               S ÷ (1 − g) が購入価格に届かないときは回収できない = null)
---   manufacturer(メーカー方式・既定):
---     n年目の削減額 = (B × (1+r)^n − A) × q^(n−1)(導入なしの料金は1年目から上昇率を掛ける。導入後 A は固定)
---     n年累計 = B × (1+r) × G(g, n) − A × G(q, n)(d = 0 なら B × (1+r) × ((1+r)^n − 1) ÷ r − A × n)
---     r = 0 は対称前提と同じ式(S × G(q, n))
---     回収年数 = 上の累計(n を連続の年数 t にした式)が購入価格に達する t(二分法。100年で届かなければ null)
+--   劣化の実測(メーカー版・上昇率0%。劣化分 = 初年度の削減額 × 20 − 20年累計 = 20年合計で導入後の料金が増える分)
+--     A(1:2:1:6): 300kWh → 約0円、452 → 49,191円、600 → 49,188円、900 → 49,198円(上限443kWhを超えると約49,190円で一定)
+--     B(1:2:4:3): 452kWh → 5円、600 → 3円、700 → 2,589円、800 → 19,737円、900 → 48,228円
+--     B・龍園ケース(月別 468〜936kWh、年間 7,816kWh) → 8,661円
+--   経験式(近似): 月ごとの劣化分(20年合計への加算。円、月ごとに丸め)
+--     A・C(移行上限方式): 使用量 ≦ 移行上限 C なら 0、超えたら 4,099円 × 台数
+--     B(一律単価): 0.06 × max(0, 使用量 − 650kWh × 台数)^2、上限 4,099円 × 台数
+--     年間劣化分 D = round(倍率 × 12か月分の合計)。倍率 = kouji.sim_settings.degradation_rate(既定 1.0、0 で劣化なし)
+--     n年目の導入後の料金に D × (n − 1) ÷ 190 を加える(1年目 0、20年目 D × 19/190。20年の合計がちょうど D)
+--     n年累計への加算の合計 = D × P(n) ÷ 190、P(t) = max(0, t × (t − 1) ÷ 2)(P(15) = 105、P(20) = 190)
+--
+--   記号: B = 導入前の年額、A = 導入後の年額(初年度)、S = B − A(初年度の削減額)、r = 上昇率、D = 年間劣化分
+--         G(x, t) = 1 + x + … + x^(t−1) = (x^t − 1) ÷ (x − 1)(x = 1 は t)
+--   symmetric(対称前提): 導入前・導入後とも上昇率で上がり、導入後には劣化の加算も加える(劣化の加算自体は上昇させない)
+--     n年目の削減額 = S × (1+r)^(n−1) − D × (n−1) ÷ 190
+--     累計(t) = S × G(1+r, t) − D × P(t) ÷ 190(D = 0 なら 009〜014 と同じ)
+--   manufacturer(メーカー方式・既定): 導入なしは1年目から上昇率で上がる。導入後は初年度の金額 + 劣化の加算
+--     n年目の削減額 = B × (1+r)^n − A − D × (n−1) ÷ 190
+--     累計(t) = B × (1+r) × G(1+r, t) − A × t − D × P(t) ÷ 190
+--     r = 0 は対称前提と同じ式
 --     ※ 「1年目は初年度の金額のまま(k = 0〜n−1)」の式では龍園ケースが 4,545,457円になり、メーカー版の実測 4,758,235円と
 --       4.5% ずれる。「1年目から上昇(k = 1〜n)」の式は劣化なしで 4,766,396円(差 +0.17%)で合うため、こちらを採用した。
+--   15年・20年累計 = round(累計(15))・round(累計(20))
+--   回収年数(両方式): t = 1, 2, …, 100 の順に累計(t) が購入価格以上になる最初の年 n を探し、n−1〜n の間を二分法で求める
+--     (100年で届かなければ null)。劣化の加算で削減額が後年マイナスになっても、届いた最初の年で決まる
 --   どちらも初年度の金額(導入前・導入後・削減額・削減率・月別)は変わらない。差引後 = 累計 − 購入価格。
---   ※ sim.html の calc() も同じ式(保存前の試算表示用)。式を変えるときは両方を直すこと
+--   ※ sim.html の calc() も同じ式(保存前の試算表示用)。式・定数を変えるときは両方を直すこと
 --
 -- 変えるもの
 --   ・kouji.sim_settings.cum_method('manufacturer' | 'symmetric'、既定 manufacturer)。オーナーだけが変更できる
---   ・kouji.sim_settings.degradation_rate(劣化率/年、既定 0.00035、0〜5%)。オーナーだけが変更できる
---   ・kouji.simulations.cum_method / degradation_rate(保存した時点の方式・劣化率。015 より前の保存分は null = 対称前提・劣化なし)。
---     result.cum_method / result.degradation_rate にも入れる
---   ・kouji.sim_calc_model に方式・劣化率を受け取る版(9引数)を追加。013 の7引数版は対称前提・劣化なしで9引数版を呼ぶだけにする
---   ・kouji.sim_save を置き換え(014 と同じ + 設定の今の方式・劣化率で計算し、方式・劣化率を保存)
---   ・kouji.sim_settings_public / sim_settings_admin に cum_method・degradation_rate を追加(代理店の画面の試算にも使う。代理店に設定欄は出さない)
+--   ・kouji.sim_settings.degradation_rate(劣化の倍率。既定 1.0、0〜5、0 で劣化なし)。オーナーだけが変更できる
+--     (列名は年率だった旧 015 のまま。中身は経験式の倍率)
+--   ・kouji.simulations.cum_method / degradation_rate(保存した時点の方式・劣化の倍率。015 より前の保存分は null = 対称前提・劣化なし)。
+--     result.cum_method / degradation_rate / degradation_model('empirical')/ degradation_year(年間劣化分 D)にも入れる
+--     (年率の旧 015 で保存した分は result.degradation_model が無く、degradation_rate は年率。保存した結果のまま表示する)
+--   ・kouji.sim_calc_model に方式・劣化の倍率を受け取る版(9引数)を追加。013 の7引数版は対称前提・劣化なしで9引数版を呼ぶだけにする
+--   ・kouji.sim_save を置き換え(014 と同じ + 設定の今の方式・劣化の倍率で計算し、方式・倍率を保存)
+--   ・kouji.sim_settings_public / sim_settings_admin に cum_method・degradation_rate・degradation_model('empirical')を追加
+--     (代理店の画面の試算にも使う。代理店に設定欄は出さない。degradation_model が無い = 年率の旧 015 のまま)
 --   ・kouji.sim_summary に cum_method を追加(一覧の回収年数の方式表示)
 --   ・設定の保存は kj_admin_save_sim_settings(…013 の8つ…, p_cum_method, p_degradation_rate)。
---     013 の8引数版は方式・劣化率を変えずに保存する(古い画面でも保存できる)
+--     013 の8引数版は方式・倍率を変えずに保存する(古い画面でも保存できる)
 --   ・保存済みのシミュレーションは変えない(保存した結果のまま表示する)
 --
--- 前提: 009〜014 を実行済み(014 → 015 の順に実行)。015 は未実行の前提で整理した(方式だけの旧 015 を実行していた場合は
---       末尾の「旧 015 を実行済みのとき」を参照)。
+-- 前提: 009〜014 を実行済み(014 → 015 の順に実行)。015 は未実行の前提で整理した。旧 015(方式だけの版・年率の劣化率の版)を
+--       実行済みの環境でも、この 015 を流せば壊れずに置き換わる(年率の劣化率は倍率 1.0 にする。末尾の「旧 015 を実行済みのとき」)。
 -- 注意: 012・013・014 を後から流し直すと sim_save などが戻る。そのときは続けて 015 も流し直すこと
 --       (009 → 010 → 011 → 012 → 013 → 014 → 015)。
 -- 実行: Supabase(pos-system)の SQL Editor で実行。何度実行しても壊れないように作っている。
@@ -49,7 +62,7 @@ begin;
 -- ---------------------------------------------------------------------
 -- 1. 列
 -- ---------------------------------------------------------------------
--- 既存の設定行(1行)は列の追加時に既定値 manufacturer・0.00035 が入る
+-- 既存の設定行(1行)は列の追加時に既定値 manufacturer・1.0 が入る
 alter table kouji.sim_settings
   add column if not exists cum_method text not null default 'manufacturer';
 alter table kouji.sim_settings alter column cum_method set default 'manufacturer';
@@ -63,15 +76,24 @@ comment on column kouji.sim_settings.cum_method is
   '累計削減額・回収年数の計算方式 manufacturer = メーカー方式(導入後は初年度の金額で固定、導入しない場合だけ上昇。既定)/ symmetric = 対称前提(導入前・導入後とも上昇率で上がる)。015 で追加';
 
 alter table kouji.sim_settings
-  add column if not exists degradation_rate numeric not null default 0.00035;
+  add column if not exists degradation_rate numeric not null default 1;
+alter table kouji.sim_settings alter column degradation_rate set default 1;
 do $$ begin
-  if not exists (select 1 from pg_constraint where conname = 'sim_settings_degradation_rate_chk' and conrelid = 'kouji.sim_settings'::regclass) then
-    alter table kouji.sim_settings add constraint sim_settings_degradation_rate_chk
-      check (degradation_rate >= 0 and degradation_rate <= 0.05);
+  -- 年率の旧 015(制約 sim_settings_degradation_rate_chk = 0〜0.05)を実行済みなら、年率は倍率に読み替えられないので
+  -- 既定の倍率 1.0 にする。制約を先に外す(1.0 は旧の制約に違反するため)。新の制約があれば2回目以降は何もしない
+  if exists (select 1 from pg_constraint where conname = 'sim_settings_degradation_rate_chk' and conrelid = 'kouji.sim_settings'::regclass) then
+    alter table kouji.sim_settings drop constraint sim_settings_degradation_rate_chk;
+    update kouji.sim_settings set degradation_rate = 1, updated_at = now() where id;
+    raise notice '015: 劣化率(年率)を経験式の倍率 1.0 に置き換えました';
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'sim_settings_degradation_mult_chk' and conrelid = 'kouji.sim_settings'::regclass) then
+    alter table kouji.sim_settings add constraint sim_settings_degradation_mult_chk
+      check (degradation_rate >= 0 and degradation_rate <= 5);
   end if;
 end $$;
 comment on column kouji.sim_settings.degradation_rate is
-  '劣化率(/年。0.00035 = 0.035%)。n年目の削減額に (1 − 劣化率)^(n−1) を掛ける(累計・回収年数。両方式共通)。0〜5%。015 で追加';
+  '劣化の倍率(経験式に掛ける。既定 1.0、0 で劣化なし、0〜5)。年間劣化分 D = 倍率 × 月ごとの劣化分の合計(A・C: 使用量が移行上限を超えた月 4,099円×台数、'
+  'B: 0.06 × max(0, 使用量 − 650kWh×台数)^2・上限 4,099円×台数)。n年目の導入後の料金に D × (n−1) ÷ 190 を加える。015 で追加(列名は年率だった旧 015 のまま)';
 
 alter table kouji.simulations
   add column if not exists cum_method text;
@@ -87,12 +109,13 @@ comment on column kouji.simulations.cum_method is
 alter table kouji.simulations
   add column if not exists degradation_rate numeric;
 comment on column kouji.simulations.degradation_rate is
-  '保存した時点の劣化率(/年)。015 より前の保存分は null(劣化なしで計算していた)';
+  '保存した時点の劣化の倍率(result.degradation_model = empirical の分。年間劣化分は result.degradation_year)。'
+  '年率の旧 015 で保存した分は年率(result.degradation_model が無い)。015 より前の保存分は null(劣化なしで計算していた)';
 
 -- ---------------------------------------------------------------------
--- 2. 計算(方式・劣化率つき。013 の7引数版と同じ + 累計・回収年数の方式と劣化率)
+-- 2. 計算(方式・劣化つき。013 の7引数版と同じ + 累計・回収年数の方式と劣化の経験式)
 --   p_cum = 'manufacturer' | 'symmetric'(null・それ以外は symmetric。sim_save は設定の値を渡す)
---   p_deg = 劣化率(null は 0)
+--   p_deg = 劣化の倍率(null・0以下は 0 = 劣化なし)
 --   累計は sim.html と同じく倍精度で計算し、最後に numeric にして円に丸める
 -- ---------------------------------------------------------------------
 -- 等比数列の和 G(x, t) = (x^t − 1) ÷ (x − 1)(x = 1 は t)。t は小数も可(回収年数の二分法)
@@ -102,6 +125,20 @@ language sql immutable
 set search_path = ''
 as $$
   select case when abs(x - 1) < 1e-12 then t else (power(x, t) - 1) / (x - 1) end
+$$;
+
+-- 累計削減額(t 年。t は小数も可)。b = 導入前の年額、a = 導入後の年額、r = 上昇率、mfr = メーカー方式か、dy = 年間劣化分 D
+--   対称前提(と r = 0): (b − a) × G(1+r, t) − D × P(t) ÷ 190
+--   メーカー方式:       b × (1+r) × G(1+r, t) − a × t − D × P(t) ÷ 190      P(t) = max(0, t(t−1)/2)
+create or replace function kouji.sim_cum_at(b double precision, a double precision, r double precision, mfr boolean,
+                                            dy double precision, t double precision)
+returns double precision
+language sql immutable
+set search_path = ''
+as $$
+  select case when mfr and r <> 0 then b * (1 + r) * kouji.sim_geo(1 + r, t) - a * t
+              else (b - a) * kouji.sim_geo(1 + r, t) end
+         - dy / 190 * greatest(0, t * (t - 1) / 2)
 $$;
 
 -- 旧 015(方式だけの8引数版)を実行していた場合に残らないようにする
@@ -115,8 +152,15 @@ set search_path = ''
 as $$
 declare
   c_before constant numeric := 44.25;   -- 使用量が無い月の逆算に使う導入前単価(010 と同じ。sim.html の UNIT_PRICE_BEFORE)
+  -- 劣化の経験式の定数(sim.html の DEG_CAP・DEG_B_THR・DEG_B_K と同じ。メーカー版の実測からの近似)
+  c_deg_cap  constant numeric := 4099;   -- 月の劣化分の上限(円/月・1台)。A・C は上限を超えた月にこの額
+  c_deg_bthr constant numeric := 650;    -- B: この使用量(kWh/月・1台)を超えた分の2乗に比例
+  c_deg_bk   constant numeric := 0.06;   -- B: 係数
   v_cum    text := case when p_cum = 'manufacturer' then 'manufacturer' else 'symmetric' end;
-  v_deg    numeric := coalesce(p_deg, 0);
+  v_deg    numeric := case when p_deg > 0 then p_deg else 0 end;   -- 劣化の倍率
+  v_dsum   numeric := 0;                 -- 月ごとの劣化分の合計(倍率を掛ける前)
+  v_dm     numeric;
+  v_dy     bigint;                       -- 年間劣化分 D
   v_flat   boolean := coalesce(p_pattern = 'B', false);   -- null(012 の6引数版から)は移行上限方式
   v_fixed  numeric := (p_model->>'fixed_fee')::numeric;
   v_bat    numeric := (p_model->>'unit_price_battery')::numeric;
@@ -138,18 +182,17 @@ declare
   c15      bigint;
   c20      bigint;
   pb       numeric;
-  -- 累計・回収年数(倍精度。sim.html の cumAt / payback と同じ)
+  -- 累計・回収年数(倍精度。sim.html の cumAt / paybackOf と同じ)
   fb       double precision;
   fa       double precision;
-  fs       double precision;
   fr       double precision;
-  fq       double precision;
-  fg       double precision;
+  fd       double precision;
   fp       double precision;
-  fx       double precision;
+  fm       boolean;
   lo       double precision;
   hi       double precision;
   mid      double precision;
+  n        int;
   it       int;
 begin
   if not v_flat then
@@ -159,6 +202,7 @@ begin
     b := (e->>'fee')::bigint;
     k := nullif(e->>'kwh', '')::numeric;
     d := false;
+    v_dm := 0;
     if b <= 0 then
       a := 0;
     else
@@ -168,47 +212,42 @@ begin
       end if;
       if v_flat then
         a := round(greatest(0, v_fixed + v_ub * k - v_camp));
+        -- 劣化(B): 0.06 × (使用量 − 650×台数)^2、上限 4,099×台数(円に丸め)
+        if k > c_deg_bthr * p_units then
+          v_dm := least(c_deg_cap * p_units, round(c_deg_bk * (k - c_deg_bthr * p_units) ^ 2));
+        end if;
       else
         a := round(greatest(0, v_fixed + v_bat * least(k, v_cap) + v_norm * greatest(0, k - v_cap) - v_camp));
+        -- 劣化(A・C): 移行上限を超えた月は 4,099×台数
+        if k > v_cap then v_dm := c_deg_cap * p_units; end if;
       end if;
     end if;
     v_before := v_before + b;
     v_after  := v_after + a;
+    v_dsum   := v_dsum + v_dm;
     v_months := v_months || jsonb_build_array(jsonb_build_object(
       'm', (e->>'m')::int, 'kwh', k, 'kwh_derived', d, 'before', b, 'after', a, 'saving', b - a));
   end loop;
-  v_s := v_before - v_after;
-  fb := v_before; fa := v_after; fs := v_s; fp := p_price; fq := 1 - v_deg;
+  v_s  := v_before - v_after;
+  v_dy := round(v_deg * v_dsum);
+  fb := v_before; fa := v_after; fp := p_price; fd := v_dy; fm := v_cum = 'manufacturer';
   foreach r in array p_scen loop
-    fr := r; fg := (1 + fr) * fq;
-    if r = 0 or v_cum = 'symmetric' then
-      -- n年目の削減額 = S × g^(n−1)。r = 0 はメーカー方式も同じ式
-      c15 := round((fs * kouji.sim_geo(fg, 15))::numeric);
-      c20 := round((fs * kouji.sim_geo(fg, 20))::numeric);
-      if fs <= 0 then
-        pb := null;
-      elsif abs(fg - 1) < 1e-12 then
-        pb := (fp / fs)::numeric;
-      else
-        fx := 1 + (fg - 1) * fp / fs;                        -- g < 1 で累計の上限が購入価格に届かなければ 0 以下
-        pb := case when fx > 0 then (ln(fx) / ln(fg))::numeric end;
-      end if;
-    else
-      -- メーカー方式: n年目の削減額 = (B × (1+r)^n − A) × q^(n−1)。導入後 A は固定、導入なしの B だけが1年目から上がる
-      c15 := round((fb * (1 + fr) * kouji.sim_geo(fg, 15) - fa * kouji.sim_geo(fq, 15))::numeric);
-      c20 := round((fb * (1 + fr) * kouji.sim_geo(fg, 20) - fa * kouji.sim_geo(fq, 20))::numeric);
-      hi := 100;
-      if fb * (1 + fr) * kouji.sim_geo(fg, hi) - fa * kouji.sim_geo(fq, hi) < fp then
-        pb := null;                                         -- 100年で届かない
-      else
-        lo := 0;
+    fr := r;
+    c15 := round(kouji.sim_cum_at(fb, fa, fr, fm, fd, 15)::numeric);
+    c20 := round(kouji.sim_cum_at(fb, fa, fr, fm, fd, 20)::numeric);
+    -- 回収年数: 累計が購入価格に届く最初の年 n を探し、n−1〜n を二分法(100年で届かなければ null)
+    pb := null;
+    for n in 1..100 loop
+      if kouji.sim_cum_at(fb, fa, fr, fm, fd, n) >= fp then
+        lo := n - 1; hi := n;
         for it in 1..60 loop
           mid := (lo + hi) / 2;
-          if fb * (1 + fr) * kouji.sim_geo(fg, mid) - fa * kouji.sim_geo(fq, mid) >= fp then hi := mid; else lo := mid; end if;
+          if kouji.sim_cum_at(fb, fa, fr, fm, fd, mid) >= fp then hi := mid; else lo := mid; end if;
         end loop;
         pb := hi::numeric;
+        exit;
       end if;
-    end if;
+    end loop;
     v_sc := v_sc || jsonb_build_array(jsonb_build_object(
       'rate', r, 'cum15', c15, 'cum20', c20, 'net15', c15 - p_price, 'net20', c20 - p_price,
       'payback_years', round(pb, 1)));
@@ -217,7 +256,9 @@ begin
     'method', 'shift_cap',                                   -- 012 と同じ(画面の「今の方式」の判定)
     'tariff', case when v_flat then 'flat' else 'cap' end,   -- 013: flat = B の一律単価 / cap = 移行上限方式
     'cum_method', v_cum,                                     -- 015: 累計・回収年数の方式
-    'degradation_rate', v_deg,                               -- 015: 劣化率(/年)
+    'degradation_model', 'empirical',                        -- 015: 劣化は経験式(年率の旧 015 の保存分には無い)
+    'degradation_rate', v_deg,                               -- 015: 劣化の倍率
+    'degradation_year', v_dy,                                -- 015: 年間劣化分 D(20年の導入後の料金の増加の合計)
     'shift_pattern', p_pattern,
     'before_year', v_before, 'after_year', v_after, 'saving_year', v_s,
     'saving_rate', case when v_before > 0 then round(v_s::numeric / v_before, 4) end,
@@ -241,10 +282,11 @@ as $$
   select kouji.sim_calc_model(p_monthly, p_price, p_units, p_pattern, p_coef, p_model, p_scen, 'symmetric'::text, 0::numeric)
 $$;
 comment on function kouji.sim_calc_model(jsonb, bigint, int, text, numeric, jsonb, numeric[]) is
-  '013 の版(対称前提・劣化なし)。015 以降は 方式・劣化率つきの kouji.sim_calc_model(jsonb, bigint, int, text, numeric, jsonb, numeric[], text, numeric) を使う';
+  '013 の版(対称前提・劣化なし)。015 以降は 方式・劣化の倍率つきの kouji.sim_calc_model(jsonb, bigint, int, text, numeric, jsonb, numeric[], text, numeric) を使う';
 
 -- ---------------------------------------------------------------------
--- 3. 設定の返し方・一覧(cum_method・degradation_rate を追加)
+-- 3. 設定の返し方・一覧(cum_method・degradation_rate・degradation_model を追加。degradation_model = 'empirical' は
+--    劣化が経験式の倍率であることの印。画面は印が無ければ年率の旧 015 のままと判断する)
 -- ---------------------------------------------------------------------
 create or replace function kouji.sim_settings_public()
 returns jsonb
@@ -252,7 +294,7 @@ language sql stable
 set search_path = ''
 as $$
   select jsonb_build_object('scenario_rates', to_jsonb(st.scenario_rates), 'cum_method', st.cum_method,
-                            'degradation_rate', st.degradation_rate) || kouji.sim_model_of(st)
+                            'degradation_rate', st.degradation_rate, 'degradation_model', 'empirical') || kouji.sim_model_of(st)
     from kouji.sim_settings st where st.id
 $$;
 
@@ -262,7 +304,7 @@ language sql stable
 set search_path = ''
 as $$
   select jsonb_build_object('scenario_rates', to_jsonb(st.scenario_rates), 'cum_method', st.cum_method,
-                            'degradation_rate', st.degradation_rate, 'updated_at', st.updated_at)
+                            'degradation_rate', st.degradation_rate, 'degradation_model', 'empirical', 'updated_at', st.updated_at)
          || kouji.sim_model_of(st)
     from kouji.sim_settings st where st.id
 $$;
@@ -286,7 +328,7 @@ as $$
 $$;
 
 -- ---------------------------------------------------------------------
--- 4. 保存(014 と同じ + 設定の今の累計方式・劣化率で計算し、方式・劣化率を保存)
+-- 4. 保存(014 と同じ + 設定の今の累計方式・劣化の倍率で計算し、方式・倍率を保存)
 -- ---------------------------------------------------------------------
 create or replace function kouji.sim_save(p jsonb, p_channel text, p_agency uuid)
 returns kouji.simulations
@@ -469,7 +511,7 @@ begin
   s.unit_price_snapshot     := null;                 -- 012 以降は単価方式ではない(model_snapshot を見る)
   s.scenario_snapshot := to_jsonb(st.scenario_rates);
   s.cum_method        := st.cum_method;               -- 015: 保存した時点の累計の方式(画面から送られた値は使わない)
-  s.degradation_rate  := st.degradation_rate;         -- 015: 保存した時点の劣化率(同上)
+  s.degradation_rate  := st.degradation_rate;         -- 015: 保存した時点の劣化の倍率(同上)
   s.time_ratio        := jsonb_build_object('night', v_n, 'morning', v_mo, 'day', v_d, 'evening', v_ev);
   s.time_pattern      := v_tp;
   s.shift_pattern     := v_pat->>'pattern';
@@ -521,7 +563,7 @@ end
 $$;
 
 -- ---------------------------------------------------------------------
--- 5. 設定の保存(累計の方式・劣化率を追加。オーナーだけ)
+-- 5. 設定の保存(累計の方式・劣化の倍率を追加。オーナーだけ)
 -- ---------------------------------------------------------------------
 -- 旧 015(方式だけの9引数版)を実行していた場合に残らないようにする
 drop function if exists public.kj_admin_save_sim_settings(numeric[], numeric, numeric, numeric, numeric, boolean, numeric, numeric, text);
@@ -567,8 +609,8 @@ begin
   if p_cum_method is null or p_cum_method not in ('symmetric', 'manufacturer') then
     raise exception '累計の計算方式を選んでください' using errcode = 'P0001';
   end if;
-  if p_degradation_rate is null or p_degradation_rate < 0 or p_degradation_rate > 0.05 then
-    raise exception '劣化率は 0〜5%%/年で入力してください' using errcode = 'P0001';
+  if p_degradation_rate is null or p_degradation_rate < 0 or p_degradation_rate > 5 then
+    raise exception '劣化の倍率は 0〜5 で入力してください(既定 1.0、0 で劣化なし)' using errcode = 'P0001';
   end if;
   select array_agg(distinct round(x, 4) order by round(x, 4)) into v from unnest(p_scenario_rates) x;
   update kouji.sim_settings
@@ -577,14 +619,14 @@ begin
          shift_cap_per_unit = round(p_shift_cap_per_unit, 1),
          campaign_on = p_campaign_on, campaign_amount = round(p_campaign_amount),
          unit_price_b = round(p_unit_price_b, 2), cum_method = p_cum_method,
-         degradation_rate = round(p_degradation_rate, 6),
+         degradation_rate = round(p_degradation_rate, 2),
          updated_at = now(), updated_by = auth.uid()
    where id;
   return kouji.sim_settings_admin();
 end
 $$;
 
--- 013 の版(方式・劣化率なし)。古い画面から押されたときは、累計の方式・劣化率を今のまま変えずに保存する
+-- 013 の版(方式・倍率なし)。古い画面から押されたときは、累計の方式・劣化の倍率を今のまま変えずに保存する
 create or replace function public.kj_admin_save_sim_settings(
   p_scenario_rates numeric[], p_fixed_fee numeric, p_unit_price_battery numeric, p_unit_price_normal numeric,
   p_shift_cap_per_unit numeric, p_campaign_on boolean, p_campaign_amount numeric, p_unit_price_b numeric)
@@ -610,6 +652,8 @@ revoke all on function public.kj_admin_save_sim_settings(numeric[], numeric, num
 grant execute on function public.kj_admin_save_sim_settings(numeric[], numeric, numeric, numeric, numeric, boolean, numeric, numeric) to authenticated;
 
 revoke all on function kouji.sim_geo(double precision, double precision)                                from public, anon, authenticated;
+revoke all on function kouji.sim_cum_at(double precision, double precision, double precision, boolean, double precision, double precision)
+  from public, anon, authenticated;
 revoke all on function kouji.sim_calc_model(jsonb, bigint, int, text, numeric, jsonb, numeric[], text, numeric) from public, anon, authenticated;
 revoke all on function kouji.sim_calc_model(jsonb, bigint, int, text, numeric, jsonb, numeric[])       from public, anon, authenticated;
 revoke all on function kouji.sim_settings_public()                                                    from public, anon, authenticated;
