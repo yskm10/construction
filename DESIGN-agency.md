@@ -137,3 +137,28 @@
 - 代理店に返すJSONには、卸単価・基準価格・仕入値・取り分・担当営業マン・請負会社・工事金額・他の登録者の情報を入れない
 - 既存の can_install（「自社施工できるか」、null＝未確認）は施工店権限に読み替え。null は「権限なし」にそろえ、true だった代理店は権限ありのまま
 - 管理画面：代理店カードに権限チェックボックス＋「権限を保存」（kj_admin_set_agency_permissions）。商談タブに申込情報の表示・「確認済みにする」（kj_admin_confirm_switch）と絞り込み「申込の確認」
+
+## 請負会社アカウントの代理店台帳への合体（2026-12-22 森さん決定、migrations/008_merge_companies.sql・admin.html・index.html・home.html）
+
+### 決定事項
+- 管理画面の「請負会社のアカウント」タブを代理店管理へ合体する。施工する会社は代理店台帳（kouji.agencies）の施工店権限（can_install）で管理し、ログインは代理店ページ（agency.html）に一本化
+- 既存の請負会社「株式会社大都」1社（案件2件・写真14枚）は、施工店権限のみ（can_sell=false、can_install=true）の代理店として移行し、代理店ページ用のIDを新しく発行する（請負会社のID・パスワードは引き継がない）
+
+### 移行内容（migrations/008）
+- kouji.companies の全行を kouji.agencies へ。会社名（全角半角・空白・大文字小文字を無視）が同じ代理店があれば新規作成せずそれに対応付け（権限は変えず NOTICE のみ）。無ければ status=有効、can_sell=false、can_install=true、支払条件=前金で作成し、代理店コードは既存と同じ採番（A＋4桁）
+- 対応は kouji.company_agency_map（company_id → agency_id、新規作成か）に記録。再実行してもここを見て二重登録しない
+- 案件：projects.company_id が請負会社を指すものを agency_id＝対応する代理店、construction_type＝代理店施工、company_id＝null に付け替え。すでに別の代理店が設定されている案件は上書きしない（NOTICE、company_id も残す）
+- 写真：photos.uploaded_by は請負会社のID（006 の kj_admin_register_photo も案件の company_id を入れていた）。agency_id＝対応する代理店、uploaded_by＝null に付け替え（007 の代理店写真と同じ形）
+- 付け替え前の値は kouji.company_merge_log に保存。戻し方は 008 の末尾にコメントで記載（DELETE は使わない）
+- kj_admin_set_project_agency を置き換え：代理店を設定したら company_id を null にする（施工の担当を代理店に一本化）
+- 残すもの：kouji.companies、projects.company_id 列、kj_login / kj_logout / kj_my_projects / kj_project_detail / kj_prepare_photo / kj_register_photo / kj_admin_companies / kj_admin_create_company / kj_admin_reset_password / kj_admin_set_active、Edge Function kouji-api。いずれも「新規利用しない」旨のコメントを付け、画面からは呼ばない
+
+### 画面
+- admin.html：「請負会社のアカウント」タブを削除（#companies は代理店タブを開く）。案件の追加・編集と営業登録の確定で、請負会社の選択欄を「施工店（施工写真を送る代理店）」の選択欄に置き換え（候補は状態＝有効かつ施工店権限ありの代理店。保存は kj_admin_set_project_agency）。新規案件は保存後に読み込み直して新しい案件IDを探して設定。案件一覧・写真の表示は「施工店：代理店名」（008 実行前で請負会社が残る案件は「（旧・請負会社）」と表示）
+- index.html：請負会社ログインを廃止し、施工店向けに代理店ページ（agency.html）への案内画面にした。端末に残った請負会社のログインは開いた時に終わらせる。オーナーモード（全案件の写真閲覧・追加）は従来どおり
+- home.html：施工管理カードの説明から「請負会社のアカウント」を外し、下部の案内を「代理店ページ（施工店もこちら）」に一本化。写真ページはオーナー用リンクとして別に表示
+
+### 実行後の作業（オーナー）
+1. 008 を SQL Editor で実行し、NOTICE と末尾の確認用SQLで「大都：代理店コード・案件2件・写真14枚」を確認
+2. 管理画面の代理店タブで大都の「ID発行」→ 案内文を大都へ送る（URL は agency.html）
+3. 大都に、以前の施工管理のID・パスワードは使えなくなったことを伝える

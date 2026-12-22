@@ -72,7 +72,7 @@
   function render() {
     var c = counts || {};
     var cards = [
-      { href: 'admin.html#projects', t: '施工管理', d: '案件・施工写真・金額・入金/支払の管理、請負会社のアカウント',
+      { href: 'admin.html#projects', t: '施工管理', d: '案件・施工写真・金額・入金/支払の管理、施工店(代理店)の割当',
         b: [badge('入金待ち', c.projects_unpaid, 0)] },
       { href: 'admin.html#agencies', t: '代理店管理', d: '代理店台帳、ID発行、代理店権限・施工店権限の登録、与信・支払条件',
         b: [badge('審査中の代理店', c.agencies_reviewing, 0),
@@ -98,8 +98,9 @@
         return '<a class="home-card" href="' + esc(x.href) + '"><span class="t">' + esc(x.t) + '</span><span class="d">' + esc(x.d) + '</span>' +
           (x.b.length ? badges(x.b) : '') + '</a>';
       }).join('') + '</nav>' +
-      '<p class="small muted" style="margin-top:20px">営業マン・代理店に案内するページ: ' +
-      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agency.html">代理店ページ(商談・案件登録・施工写真)</a> / <a href="agents/">営業パートナー応募フォーム</a> / <a href="./">施工写真(請負会社用)</a></p>';
+      '<p class="small muted" style="margin-top:20px;overflow-wrap:anywhere">営業マン・代理店・施工店に案内するページ: ' +
+      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agency.html">代理店ページ(商談・案件登録・施工写真。施工店もこちら)</a> / <a href="agents/">営業パートナー応募フォーム</a>' +
+      '<br>オーナー用: <a href="./">施工写真(全現場の閲覧・追加)</a></p>';
     document.getElementById('out').addEventListener('click', function () { sb.auth.signOut().then(function () { viewLogin(); }); });
     var re = document.getElementById('re'); if (re) re.addEventListener('click', function () { this.disabled = true; loadCounts().then(render); });
   }

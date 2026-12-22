@@ -26,12 +26,13 @@
   var dlg = document.getElementById('dlg');
   var STATUSES = ['施工前', '完工', '請求中', '完了'];
   function statusCls(s) { return s === '完了' ? 'ok' : (s === '完工' ? 'accent' : (s === '請求中' ? 'warn' : '')); }
-  var state = { projects: [], companies: [], submissions: [], tab: 'projects', filter: '',
+  var state = { projects: [], submissions: [], tab: 'projects', filter: '',
     agencies: [], orders: [], reps: [], agErr: null, agFilter: '', orFilter: '要対応',
     leads: [], salesAgents: [], agLogins: null, leadErr: null, leFilter: '要対応', leQ: '',
     switches: null, projLinks: null };
-  var TABS = ['projects', 'submissions', 'leads', 'companies', 'agencies', 'orders'];
-  (function () { var h = location.hash.replace('#', ''); if (TABS.indexOf(h) >= 0) state.tab = h; })(); // home.html から admin.html#orders のように開ける
+  // 請負会社のアカウント(#companies)は 2026-12-22 に代理店タブへ合体(migrations/008)。古いリンクは代理店タブを開く
+  var TABS = ['projects', 'submissions', 'leads', 'agencies', 'orders'];
+  (function () { var h = location.hash.replace('#', ''); if (h === 'companies') h = 'agencies'; if (TABS.indexOf(h) >= 0) state.tab = h; })(); // home.html から admin.html#orders のように開ける
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -141,10 +142,10 @@
     }, function (e) { state.leadErr = e || { message: 'error' }; state.agLogins = null; });
   }
   function loadAll() {
-    return Promise.all([sb.rpc('kj_admin_projects'), sb.rpc('kj_admin_companies'), sb.rpc('kj_admin_submissions'), loadAgency(), loadLeads()]).then(function (rs) {
-      var bad = rs[0].error || rs[1].error || rs[2].error;
+    return Promise.all([sb.rpc('kj_admin_projects'), sb.rpc('kj_admin_submissions'), loadAgency(), loadLeads()]).then(function (rs) {
+      var bad = rs[0].error || rs[1].error;
       if (bad) { var e = new Error(bad.message); e.code = bad.code; throw e; }
-      state.projects = rs[0].data || []; state.companies = rs[1].data || []; state.submissions = rs[2].data || [];
+      state.projects = rs[0].data || []; state.submissions = rs[1].data || [];
     });
   }
   function boot() {
@@ -171,7 +172,6 @@
       '<button class="tab" role="tab" id="t-projects" aria-selected="' + (state.tab === 'projects') + '" data-tab="projects">案件</button>' +
       '<button class="tab" role="tab" id="t-submissions" aria-selected="' + (state.tab === 'submissions') + '" data-tab="submissions">営業登録' + (pendingCount() ? '(' + pendingCount() + ')' : '') + '</button>' +
       '<button class="tab" role="tab" id="t-leads" aria-selected="' + (state.tab === 'leads') + '" data-tab="leads">商談' + (leadTodoCount() ? '(' + leadTodoCount() + ')' : '') + '</button>' +
-      '<button class="tab" role="tab" id="t-companies" aria-selected="' + (state.tab === 'companies') + '" data-tab="companies">請負会社のアカウント</button>' +
       '<button class="tab" role="tab" id="t-agencies" aria-selected="' + (state.tab === 'agencies') + '" data-tab="agencies">代理店' + (agReviewCount() ? '(' + agReviewCount() + ')' : '') + '</button>' +
       '<button class="tab" role="tab" id="t-orders" aria-selected="' + (state.tab === 'orders') + '" data-tab="orders">発注' + (orderTodoCount() ? '(' + orderTodoCount() + ')' : '') + '</button></div>' +
       '<div id="body"></div>';
@@ -188,7 +188,7 @@
     if (sel && sel.scrollIntoView && state.tab !== 'projects') { try { sel.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {} }
     if (state.tab === 'projects') renderProjects(); else if (state.tab === 'submissions') renderSubmissions();
     else if (state.tab === 'leads') renderLeads();
-    else if (state.tab === 'agencies') renderAgencies(); else if (state.tab === 'orders') renderOrders(); else renderCompanies();
+    else if (state.tab === 'agencies') renderAgencies(); else if (state.tab === 'orders') renderOrders(); else renderProjects();
   }
 
   // ---- 営業マンが登録した案件(未確認 → オーナーが確定) ----
@@ -245,15 +245,13 @@
   }
   function confirmSubmission(id) {
     var x = state.submissions.filter(function (y) { return y.id === id; })[0]; if (!x) return;
-    var companies = state.companies.filter(function (c) { return c.active; });
     var comm = x.invoice_registered === null || x.invoice_registered === undefined ? null :
       x.quantity * (function (p, reg) { var base = reg ? 40 : 37.5, rate = reg ? 0.6 : 0.58, d = p - 200; return d >= 0 ? base + d * rate : Math.max(0, base + d); })(Number(x.unit_price_man), x.invoice_registered);
     openDialog('<form id="cf" class="dlg" novalidate><h2>案件を確定する</h2>' +
       '<p class="small muted">' + esc(x.client_name) + '様 / ' + x.quantity + '台 × ' + manYen(x.unit_price_man) + ' / 営業: ' + esc(x.agent_label || x.agent_name || x.agent_name_snapshot || '') + '</p>' +
       (comm !== null ? '<p class="small">営業マンへの歩合: <b>' + comm.toLocaleString('ja-JP') + '万円</b>(営業マン管理の成約記録に自動で追加されます)</p>' : '<p class="small muted">' + (x.owner_user_id ? 'オーナーが登録した案件のため' : '営業マンが削除済みのため') + '、成約記録(歩合)は作られません。</p>') +
       '<label class="field"><span>現場名</span><input type="text" name="name" value="' + esc(x.client_name + '様 蓄電池設置' + (x.quantity > 1 ? ' ×' + x.quantity + '台' : '')) + '"></label>' +
-      '<label class="field"><span>請負会社(後から案件タブで変更できます)</span><select name="company_id"><option value="">未設定</option>' +
-      companies.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('') + '</select></label>' +
+      installerField('') + (state.projLinks ? '<p class="small muted" style="margin-top:-6px">後から案件タブの「編集」で変更できます。</p>' : '') +
       '<label class="field"><span>請負金額(見積・任意)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="contract_amount" value=""></label>' +
       '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">確定する</button></div></form>');
     document.getElementById('c').addEventListener('click', closeDialog);
@@ -263,10 +261,15 @@
       var amount = num(g('contract_amount'));
       if (g('contract_amount') && amount === '') { toast('請負金額は数字で入力してください', true); return; }
       var s = document.getElementById('s'); s.disabled = true; s.textContent = '処理中…';
-      sb.rpc('kj_admin_confirm_submission', { p_id: id, p: { name: g('name'), company_id: g('company_id'), contract_amount: amount } }).then(function (r) {
+      var agSel = f.elements.agency_id, agNew = agSel ? agSel.value : null;
+      var beforeIds = state.projects.map(function (y) { return y.id; });
+      // 請負会社(旧方式)は選ばない(company_id は空)。施工店は案件ができた後に設定する
+      sb.rpc('kj_admin_confirm_submission', { p_id: id, p: { name: g('name'), company_id: '', contract_amount: amount } }).then(function (r) {
         if (r.error) { s.disabled = false; s.textContent = '確定する'; toast('確定できませんでした', true); return; }
-        closeDialog(); toast('確定しました。案件タブに追加されました');
-        state.tab = 'projects'; loadAll().then(render);
+        return applyInstaller(null, r.data, beforeIds, g('name'), agNew, '').then(function (lr) {
+          closeDialog(); installerToast(lr, '確定しました。案件タブに追加されました');
+          state.tab = 'projects'; loadAll().then(render);
+        });
       });
     });
   }
@@ -296,8 +299,7 @@
       html += '<article class="card" data-id="' + esc(p.id) + '">' +
         '<div class="row between"><b style="font-size:17px">' + esc(p.name) + '</b><span class="chip ' + statusCls(p.status) + '">' + esc(p.status) + '</span></div>' +
         '<div class="small muted">' + esc(p.address || '') + (p.client_name ? ' / ' + esc(p.client_name) : '') + '</div>' +
-        '<div class="small" style="margin-top:6px">請負会社: <b>' + esc(p.company_name || '未設定') + '</b></div>' +
-        (projLink(p.id) && projLink(p.id).agency_id ? '<div class="small" style="overflow-wrap:anywhere">代理店施工: <b>' + esc(projLink(p.id).agency_name || '') + '</b></div>' : '') +
+        '<div class="small" style="margin-top:6px;overflow-wrap:anywhere">施工店: <b>' + esc(installerName(p)) + '</b></div>' +
         '<dl class="dl"><dt>請負金額</dt><dd class="money">' + yen(p.contract_amount) + '</dd>' +
         '<dt>工事代金(請求)</dt><dd class="money">' + yen(p.billing_amount) + '</dd>' +
         '<dt>入金日</dt><dd>' + (p.payment_in_date ? dt(p.payment_in_date) : (p.billing_amount ? '<span class="chip warn">入金待ち</span>' : '—')) + '</dd>' +
@@ -323,22 +325,60 @@
   function openDialog(html) { dlg.innerHTML = html; bindInputs(dlg); if (!dlg.open) dlg.showModal(); }
   function closeDialog() { if (dlg.open) dlg.close(); }
 
-  // 施工案件 → 施工する代理店(代理店施工)。migrations/007
+  // 施工案件 → 施工する代理店(代理店施工)。migrations/007・008
+  //   請負会社(旧方式)は代理店台帳へ合体した。施工の担当は「施工店権限のある代理店」から選ぶ(kj_admin_set_project_agency に一本化)
   function projLink(id) { return (state.projLinks || []).filter(function (x) { return x.project_id === id; })[0] || null; }
-  function projAgencyField(id) {
-    if (!state.projLinks) return '';
-    if (!id) return '<p class="small muted">代理店施工(代理店が施工写真を送る)の設定は、案件を保存した後に「編集」から行えます。</p>';
-    var cur = (projLink(id) || {}).agency_id || '';
-    var ags = (state.agencies || []).filter(function (a) { return a.status === '有効' || a.id === cur; });
-    return '<label class="field"><span>代理店施工(写真を送る代理店。施工店権限のある代理店の施工写真画面に出ます)</span><select name="agency_id"><option value="">なし(代理店施工ではない)</option>' +
+  // 案件の施工担当の表示名。008 の実行前で請負会社が残っている案件は「(旧・請負会社)」と出す
+  function installerName(p) {
+    var l = p && p.id ? projLink(p.id) : null;
+    if (l && l.agency_id) return l.agency_name || '(名前なし)';
+    if (p && p.company_name) return p.company_name + '(旧・請負会社)';
+    return '未設定';
+  }
+  function installerField(cur) {
+    if (!state.projLinks) return '<p class="small muted">施工店の設定は、データベースの準備(migrations/007・008 の実行)の後に使えます。</p>';
+    cur = cur || '';
+    var ags = (state.agencies || []).filter(function (a) { return (a.status === '有効' && a.can_install === true) || a.id === cur; });
+    return '<label class="field"><span>施工店(施工写真を送る代理店)</span><select name="agency_id"><option value="">なし(メディコム手配など)</option>' +
       ags.map(function (a) {
         return '<option value="' + esc(a.id) + '"' + (a.id === cur ? ' selected' : '') + '>' + esc(a.name) + (a.can_install ? '' : '(施工店権限なし)') + (a.status === '有効' ? '' : '(' + esc(a.status) + ')') + '</option>';
-      }).join('') + '</select></label>';
+      }).join('') + '</select></label>' +
+      (ags.length || cur ? '' : '<p class="small muted" style="margin-top:-6px">施工店権限のある代理店がまだありません。代理店タブで「施工店権限」を付けると選べます。</p>');
+  }
+  function setProjectAgency(pid, agencyId) { return sb.rpc('kj_admin_set_project_agency', { p_project_id: pid, p_agency_id: agencyId || null }); }
+  // 新しく作った案件のIDを探す。読み込み直して「保存前に無かった案件」から選ぶ。
+  //   保存関数の返り値にIDらしきもの(文字列 / id / project_id)があり、それが新しい案件ならそれを使う
+  //   (返り値が登録IDなど別のIDのこともあるので、そのままは信用しない)。
+  //   無ければ同じ現場名の新しい案件が1件に決まるときだけ使う
+  function findNewProjectId(data, beforeIds, name) {
+    var cands = [typeof data === 'string' ? data : null, data && data.project_id, data && data.id].filter(Boolean).map(String);
+    return sb.rpc('kj_admin_projects').then(function (r) {
+      if (r.error) return null;
+      var added = (r.data || []).filter(function (x) { return beforeIds.indexOf(x.id) < 0; });
+      var direct = added.filter(function (x) { return cands.indexOf(String(x.id)) >= 0; });
+      if (direct.length === 1) return direct[0].id;
+      var same = added.filter(function (x) { return x.name === name; });
+      var hit = same.length === 1 ? same[0] : (added.length === 1 ? added[0] : null);
+      return hit ? hit.id : null;
+    }, function () { return null; });
+  }
+  // 施工店の設定(新規は保存後にIDを探して設定)。返り値は kj_admin_set_project_agency の結果か null
+  function applyInstaller(id, saveData, beforeIds, name, agNew, agCur) {
+    if (agNew == null || agNew === agCur) return Promise.resolve(null);
+    if (id) return setProjectAgency(id, agNew);
+    return findNewProjectId(saveData, beforeIds, name).then(function (pid) {
+      return pid ? setProjectAgency(pid, agNew) : { error: { message: 'new project id not found' } };
+    });
+  }
+  function installerToast(lr, okMsg) {
+    if (lr && lr.error) toast(okMsg + 'が、施工店を設定できませんでした(案件の「編集」から設定してください)', true);
+    else if (lr && lr.data && lr.data.warning) toast(okMsg + '。' + lr.data.warning, true);
+    else toast(okMsg);
   }
   function editProject(id) {
     var p = id ? state.projects.filter(function (x) { return x.id === id; })[0] : {};
     p = p || {};
-    var companies = state.companies.filter(function (c) { return c.active || c.id === p.company_id; });
+    var agCur = (id && projLink(id) || {}).agency_id || '';
     openDialog('<form id="pf" class="dlg" novalidate><h2>' + (id ? '案件を編集' : '案件を追加') + '</h2>' +
       '<label class="field"><span>現場名 *</span><input type="text" name="name" value="' + esc(p.name) + '" required></label>' +
       '<div class="grid2"><label class="field"><span>施主</span><input type="text" name="client_name" value="' + esc(p.client_name) + '"></label>' +
@@ -346,14 +386,13 @@
       '<label class="field"><span>住所</span><input type="text" name="address" value="' + esc(p.address) + '"></label>' +
       '<div class="grid2"><label class="field"><span>着工日</span><input type="date" name="start_date" value="' + esc(p.start_date) + '"></label>' +
       '<label class="field"><span>完工予定日</span><input type="date" name="end_date" value="' + esc(p.end_date) + '"></label></div>' +
-      '<label class="field"><span>請負会社(写真を送る会社)</span><select name="company_id"><option value="">未設定</option>' +
-      companies.map(function (c) { return '<option value="' + esc(c.id) + '"' + (p.company_id === c.id ? ' selected' : '') + '>' + esc(c.name) + (c.active ? '' : '(無効)') + '</option>'; }).join('') + '</select></label>' +
-      projAgencyField(id) +
+      installerField(agCur) +
+      (p.company_name && !agCur ? '<p class="small muted" style="margin-top:-6px;overflow-wrap:anywhere">旧方式の請負会社: ' + esc(p.company_name) + '(代理店台帳への移行前です。施工店を選ぶと置き換わります)</p>' : '') +
       '<div class="grid2"><label class="field"><span>請負金額(見積)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="contract_amount" value="' + esc(p.contract_amount == null ? '' : p.contract_amount) + '" placeholder="例 500000"></label>' +
       '<label class="field"><span>工事代金(客先請求分)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="billing_amount" value="' + esc(p.billing_amount == null ? '' : p.billing_amount) + '" placeholder="例 900000"></label></div>' +
       '<div class="grid2"><label class="field"><span>入金日</span><input type="date" name="payment_in_date" value="' + esc(p.payment_in_date) + '"></label>' +
       '<label class="field"><span>支払日</span><input type="date" name="payment_out_date" value="' + esc(p.payment_out_date) + '"></label></div>' +
-      '<p class="small muted">金額・入金日・支払日は、請負会社には表示されません。</p>' +
+      '<p class="small muted">金額・入金日・支払日は、施工店(代理店ページ)には表示されません。</p>' +
       '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">保存する</button></div></form>');
     document.getElementById('c').addEventListener('click', closeDialog);
     document.getElementById('pf').addEventListener('submit', function (ev) {
@@ -362,23 +401,23 @@
       if (!g('name')) { toast('現場名を入力してください', true); return; }
       var obj = {
         id: id || '', name: g('name'), client_name: g('client_name'), address: g('address'), status: g('status'),
-        start_date: g('start_date'), end_date: g('end_date'), company_id: g('company_id'),
+        // 請負会社(旧方式)は新しく選ばない。既存の値はそのまま送る(008 の実行前に消えないように)。
+        // 施工店を設定すると kj_admin_set_project_agency(008)が company_id を空にする
+        start_date: g('start_date'), end_date: g('end_date'), company_id: id ? (p.company_id || '') : '',
         contract_amount: num(g('contract_amount')), billing_amount: num(g('billing_amount')),
         payment_in_date: g('payment_in_date'), payment_out_date: g('payment_out_date')
       };
       if (g('contract_amount') && obj.contract_amount === '') { toast('請負金額は数字で入力してください', true); return; }
       if (g('billing_amount') && obj.billing_amount === '') { toast('工事代金は数字で入力してください', true); return; }
       var s = document.getElementById('s'); if (s.disabled) return; s.disabled = true; s.textContent = '保存中…';
-      var agSel = f.elements.agency_id, agNew = agSel ? agSel.value : null, agCur = (projLink(id) || {}).agency_id || '';
+      var agSel = f.elements.agency_id, agNew = agSel ? agSel.value : null;
+      var beforeIds = state.projects.map(function (x) { return x.id; });
       sb.rpc('kj_admin_save_project', { p: obj }).then(function (r) {
         if (r.error) { s.disabled = false; s.textContent = '保存する'; toast('保存できませんでした', true); return; }
-        // 代理店施工の設定が変わったときだけ(migrations/007)
-        var link = id && agSel && agNew !== agCur ? sb.rpc('kj_admin_set_project_agency', { p_project_id: id, p_agency_id: agNew || null }) : Promise.resolve(null);
-        return link.then(function (lr) {
+        // 施工店が変わったときだけ(新規は保存後に案件IDを探して設定)
+        return applyInstaller(id, r.data, beforeIds, obj.name, agNew, agCur).then(function (lr) {
           closeDialog();
-          if (lr && lr.error) toast('案件は保存しましたが、代理店施工の設定を保存できませんでした', true);
-          else if (lr && lr.data && lr.data.warning) toast('保存しました。' + lr.data.warning, true);
-          else toast('保存しました');
+          installerToast(lr, '保存しました');
           loadAll().then(render);
         });
       });
@@ -395,7 +434,7 @@
       var sign = paths.length ? sb.storage.from('kouji-photos').createSignedUrls(paths, 600) : Promise.resolve({ data: [] });
       sign.then(function (s) {
         var urls = {}; (s.data || []).forEach(function (x) { if (x.signedUrl) urls[x.path] = x.signedUrl; });
-        var html = '<div class="dlg"><h2>' + esc(p.name) + ' の写真</h2><p class="small muted">リンクは10分間だけ有効です。' + (p.company_name ? '請負会社: ' + esc(p.company_name) : '') + '</p>';
+        var html = '<div class="dlg"><h2>' + esc(p.name) + ' の写真</h2><p class="small muted">リンクは10分間だけ有効です。施工店: ' + esc(installerName(p)) + '</p>';
         var missing = [];
         reqs.forEach(function (rq) {
           var mine = photos.filter(function (x) { return x.requirement_id === rq.id; });
@@ -413,32 +452,9 @@
     });
   }
 
-  // ---- 請負会社のアカウント ----
-  function renderCompanies() {
-    var html = '<div class="row between" style="margin-bottom:12px"><p class="sub" style="margin:0">請負会社ごとにIDとパスワードを発行します。会社は自分の現場の写真だけを見て、送れます。</p>' +
-      '<button class="btn primary" id="newc" type="button">＋ 会社を追加</button></div>';
-    if (!state.companies.length) html += '<div class="card"><p>まだ会社が登録されていません。</p></div>';
-    html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px">';
-    state.companies.forEach(function (c) {
-      var locked = c.locked_until && new Date(c.locked_until) > new Date();
-      var n = state.projects.filter(function (p) { return p.company_id === c.id; }).length;
-      html += '<article class="card" data-id="' + esc(c.id) + '"><div class="row between"><b style="font-size:17px">' + esc(c.name) + '</b>' +
-        '<span class="chip ' + (c.active ? 'ok' : 'bad') + '">' + (c.active ? '有効' : '無効') + '</span></div>' +
-        '<dl class="dl"><dt>ID</dt><dd>' + esc(c.login_id) + '</dd><dt>担当の現場</dt><dd>' + n + '件</dd>' +
-        (locked ? '<dt>状態</dt><dd><span class="chip warn">ロック中</span></dd>' : '') + '</dl>' +
-        '<div class="row"><button class="btn small" data-act="reset" type="button">パスワード再発行</button>' +
-        '<button class="btn small ' + (c.active ? 'danger' : '') + '" data-act="toggle" type="button">' + (c.active ? '無効にする' : '有効に戻す') + '</button></div></article>';
-    });
-    html += '</div>';
-    document.getElementById('body').innerHTML = html;
-    document.getElementById('newc').addEventListener('click', newCompany);
-    Array.prototype.forEach.call(app.querySelectorAll('article[data-id]'), function (a) {
-      var id = a.getAttribute('data-id');
-      a.querySelector('[data-act=reset]').addEventListener('click', function () { resetPassword(id); });
-      a.querySelector('[data-act=toggle]').addEventListener('click', function () { toggleCompany(id); });
-    });
-  }
-  // opt = { url, heading }(省略時は請負会社用: 施工写真の入口)
+  // ---- ログイン情報の表示(代理店ページのID発行・再発行で使う) ----
+  //   請負会社のアカウント(旧方式)は 2026-12-22 に代理店台帳へ合体(migrations/008)。タブは廃止
+  // opt = { url, heading }
   function credentials(name, loginId, pw, title, opt) {
     opt = opt || {};
     var url = opt.url || appBase();
@@ -451,56 +467,6 @@
       '<div class="actions"><button class="btn" id="cp" type="button">案内文をコピー</button><button class="btn primary" id="c" type="button">閉じる</button></div></div>');
     document.getElementById('cp').addEventListener('click', function () { copy(text, '案内文をコピーしました'); });
     document.getElementById('c').addEventListener('click', closeDialog);
-  }
-  function newCompany() {
-    openDialog('<form id="cf" class="dlg" novalidate><h2>会社を追加</h2>' +
-      '<label class="field"><span>会社名 *</span><input type="text" name="name" required></label>' +
-      '<label class="field"><span>ログインID *(英数字・3文字以上。例: abc-denki)</span><input type="text" name="login_id" data-ascii lang="en" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" style="ime-mode:disabled" required></label>' +
-      '<p class="small muted">パスワードは、自動で推測されにくいものを作ります。</p>' +
-      '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">発行する</button></div></form>');
-    document.getElementById('c').addEventListener('click', closeDialog);
-    document.getElementById('cf').addEventListener('submit', function (ev) {
-      ev.preventDefault();
-      var f = ev.target, name = f.elements.name.value.trim(), lid = f.elements.login_id.value.trim().toLowerCase();
-      if (!name) { toast('会社名を入力してください', true); return; }
-      if (!/^[a-z0-9._-]{3,}$/.test(lid)) { toast('IDは英数字(. _ - 可)3文字以上にしてください', true); return; }
-      var pw = genPassword(), s = document.getElementById('s'); s.disabled = true; s.textContent = '発行中…';
-      sb.rpc('kj_admin_create_company', { p_name: name, p_login_id: lid, p_password: pw }).then(function (r) {
-        if (r.error) {
-          s.disabled = false; s.textContent = '発行する';
-          toast(r.error.code === '23505' ? 'そのIDはすでに使われています' : '発行できませんでした', true); return;
-        }
-        loadAll().then(function () { render(); credentials(name, lid, pw, 'アカウントを発行しました'); });
-      });
-    });
-  }
-  function resetPassword(id) {
-    var c = state.companies.filter(function (x) { return x.id === id; })[0];
-    openDialog('<div class="dlg"><h2>パスワードを再発行</h2><p>' + esc(c.name) + ' のパスワードを新しくします。今のパスワードは使えなくなり、ログイン中の端末もログアウトされます。</p>' +
-      '<div class="actions"><button class="btn ghost" id="c" type="button">キャンセル</button><button class="btn primary" id="ok" type="button">再発行する</button></div></div>');
-    document.getElementById('c').addEventListener('click', closeDialog);
-    document.getElementById('ok').addEventListener('click', function () {
-      var pw = genPassword(); this.disabled = true;
-      sb.rpc('kj_admin_reset_password', { p_company: id, p_password: pw }).then(function (r) {
-        if (r.error) { closeDialog(); toast('再発行できませんでした', true); return; }
-        loadAll().then(function () { render(); credentials(c.name, c.login_id, pw, 'パスワードを再発行しました'); });
-      });
-    });
-  }
-  function toggleCompany(id) {
-    var c = state.companies.filter(function (x) { return x.id === id; })[0], to = !c.active;
-    openDialog('<div class="dlg"><h2>' + (to ? '有効に戻す' : '無効にする') + '</h2><p>' + esc(c.name) + (to ? ' を有効に戻します。' : ' を無効にします。ログイン中の端末もすぐに使えなくなります。') + '</p>' +
-      '<div class="actions"><button class="btn ghost" id="c" type="button">キャンセル</button><button class="btn ' + (to ? 'primary' : 'danger') + '" id="ok" type="button">' + (to ? '有効に戻す' : '無効にする') + '</button></div></div>');
-    document.getElementById('c').addEventListener('click', closeDialog);
-    document.getElementById('ok').addEventListener('click', function () {
-      this.disabled = true;
-      sb.rpc('kj_admin_set_active', { p_company: id, p_active: to }).then(function (r) {
-        closeDialog();
-        if (r.error) { toast('変更できませんでした', true); return; }
-        toast(to ? '有効に戻しました' : '無効にしました');
-        loadAll().then(render);
-      });
-    });
   }
 
   // =====================================================================
@@ -579,7 +545,7 @@
     var all = state.agencies || [];
     var list = all.filter(function (a) { return !state.agFilter || a.status === state.agFilter; });
     var cnt = function (s) { return all.filter(function (a) { return a.status === s; }).length; };
-    var html = '<div class="ag"><p class="muted" style="margin-top:0">代理店(他社)の台帳です。発注の登録は「有効」の代理店だけできます。初めて「有効」にした時に代理店コードが発行されます。</p>' +
+    var html = '<div class="ag"><p class="muted" style="margin-top:0">代理店(他社)の台帳です。施工店(施工写真を送る会社)もここで管理します(施工店権限)。発注の登録は「有効」の代理店だけできます。初めて「有効」にした時に代理店コードが発行されます。</p>' +
       '<div class="row between" style="margin-bottom:12px;align-items:flex-end"><label class="field" style="margin:0;flex:1 1 180px"><span class="small muted">状態で絞り込む</span>' +
       '<select id="agflt"><option value="">すべて(' + all.length + ')</option>' +
       AG_STATUSES.map(function (s) { return '<option value="' + s + '"' + (state.agFilter === s ? ' selected' : '') + '>' + s + '(' + cnt(s) + ')</option>'; }).join('') + '</select></label>' +
@@ -642,7 +608,7 @@
     };
     return '<div class="perms" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">' +
       '<div class="small muted" style="margin-bottom:6px">代理店ページで使える画面(権限)</div>' +
-      cb('can_sell', '代理店権限', '商談登録・案件登録') + cb('can_install', '施工店権限', '施工写真(案件タブで「代理店施工」にした案件)') +
+      cb('can_sell', '代理店権限', '商談登録・案件登録') + cb('can_install', '施工店権限', '施工写真(案件タブで施工店に選んだ案件)') +
       '<button class="btn small primary" data-act="perm" type="button" disabled>権限を保存</button></div>';
   }
   function bindPerm(el, id) {
