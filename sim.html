@@ -735,7 +735,7 @@
       return '<label class="field"><span>' + label + '</span><input name="' + name + '" type="text" inputmode="decimal" maxlength="' + max + '" autocomplete="off" value="' + esc(val) + '">' +
         (hint ? '<span class="hint">' + hint + '</span>' : '') + '</label>';
     };
-    return '<details class="card no-print" style="margin-bottom:16px"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:800">計算の設定(オーナーだけが変更できます)</summary>' +
+    return '<details class="card no-print" style="margin-bottom:16px"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:800">計算の設定</summary>' +
       '<form id="stf" novalidate style="margin-top:8px">' +
       (ready ? '' : '<div class="notice warn">データベースの更新(migrations/012)がまだのため、今の設定を読み込めませんでした。下の欄は初期値です。</div>') +
       (ready && !readyB ? '<div class="notice warn">データベースの更新(migrations/013)がまだのため、昼間在宅型も移行上限で計算しています。013 を実行するまで設定は保存できません。</div>' : '') +
@@ -930,10 +930,6 @@
     var title = d.copy ? 'シミュレーションの複製' : (d.isNew ? '新しいシミュレーション' : 'シミュレーションの修正');
     app.innerHTML = header() + '<div class="no-print">' + homeBtn() +
       '<h1>' + title + '</h1>' +
-      '<p class="sub">電気料金の上昇率は <b>' + ((s.scenario_rates || []).map(pct).join('・') || '—') +
-      '</b>、キャンペーン割引は <b>' + (model ? campTxt(model) : '—') + '</b>、累計の計算は <b>' + CUM_METHODS[cumMethodOf(s)].name + '</b>(' +
-      CUM_METHODS[cumMethodOf(s)].desc + ')、劣化は <b>' + degTxt(degOf(s)) + '</b>です(計算の前提はメディコムが設定。この画面では変えられません)。' +
-      '導入後の電気料金は、月の使用量と生活パターンから計算します。</p>' +
       '<form id="sf" class="card" novalidate>' +
       '<h2>お客様</h2>' +
       '<label class="field"><span>お客様氏名 *</span><input name="customer_name" type="text" maxlength="100" autocomplete="off" value="' + esc(d.customer_name) + '"></label>' +
