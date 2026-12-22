@@ -1,0 +1,902 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#14213d">
+<title>シミュレーション | 株式会社メディコム</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+/* シミュレーション(sim.html)専用。スマホ幅(360px〜)で金額が見切れないよう、金額は固定幅の列・折り返し可の枠に置く */
+.sim .acts .btn { flex: 1 1 140px; }
+.sim .hint { font-size: 14px; color: var(--ink-soft); font-weight: 500; margin-top: 4px; }
+.sim a.card.proj { display: block; min-width: 0; }
+.sim .proj .name { overflow-wrap: anywhere; }
+.sim .proj .dl dt { white-space: normal; }
+.sim .proj .dl dd { white-space: nowrap; }
+/* 月別の入力(3列: 月 / 料金 / 使用量) */
+.mgrid { display: grid; grid-template-columns: 3.2em minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px; align-items: center; }
+.mgrid .mh { font-size: 14px; font-weight: 700; color: var(--ink-soft); }
+.mgrid .mm { font-weight: 800; line-height: 1.2; }
+.mgrid .mm small { display: block; font-size: 11px; font-weight: 700; color: var(--accent); }
+.mgrid input { min-height: 44px; padding: 8px 10px; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.mgrid input.est { background: #f1eee6; border-style: dashed; color: var(--ink-soft); }
+.mgrid input[readonly] { background: #f6f4ef; }
+/* 提案書(A4風) */
+.report { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 12px; box-shadow: var(--shadow); min-width: 0; }
+@media (min-width: 560px) { .report { padding: 24px 22px; } }
+.report h3 { font-size: 16px; margin: 22px 0 8px; padding-left: 8px; border-left: 5px solid var(--accent); line-height: 1.4; }
+.rp-head { border-bottom: 2px solid var(--ink); padding-bottom: 10px; }
+.rp-title { font-size: 14px; font-weight: 800; color: var(--ink-soft); letter-spacing: .04em; }
+.rp-cust { font-size: 22px; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere; margin-top: 4px; }
+.rp-meta { font-size: 13px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.rp-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 640px) { .rp-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.rp-kpi { border: 1px solid var(--line); border-radius: 10px; padding: 10px 10px; min-width: 0; }
+.rp-kpi span { display: block; font-size: 13px; font-weight: 700; color: var(--ink-soft); }
+.rp-kpi b { display: block; font-size: 17px; line-height: 1.3; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rp-kpi.hl { border-color: var(--accent); background: var(--accent-soft); }
+.rp-kpi.hl b { color: var(--accent); }
+/* 棒グラフ(金額は棒に載せない。数値は下の表) */
+.chart { margin-top: 4px; }
+.chart .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--ink-soft); margin-bottom: 6px; }
+.chart .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
+.chart .crow { display: grid; grid-template-columns: 2.6em minmax(0, 1fr); align-items: center; gap: 6px; padding: 2px 0; }
+.chart .crow > span { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart .bars { display: grid; gap: 2px; min-width: 0; }
+.chart .bars i { display: block; height: 9px; border-radius: 0 4px 4px 0; min-width: 2px; }
+.c-before { background: #b9b3a5; }
+.c-after { background: var(--accent); }
+.chart .scale { font-size: 12px; color: var(--ink-soft); margin-top: 4px; text-align: right; font-variant-numeric: tabular-nums; }
+/* 月別の表(狭い幅では横スクロール。月の列は固定) */
+.tblwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin-top: 10px; }
+.mtbl { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 25.6em; font-size: 13px; font-variant-numeric: tabular-nums; }
+.mtbl th, .mtbl td { padding: 5px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.mtbl th { font-size: 12px; color: var(--ink-soft); font-weight: 700; text-align: right; line-height: 1.3; white-space: normal; vertical-align: bottom; }
+.mtbl td { text-align: right; }
+.mtbl th:first-child, .mtbl td:first-child { text-align: left; position: sticky; left: 0; background: #fff; }
+.mtbl tfoot td { font-weight: 800; border-top: 2px solid var(--ink); border-bottom: none; }
+.mtbl td.est { color: var(--ink-soft); }
+/* 上昇率シナリオ */
+.scen { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 8px; }
+.scen > div { border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+.scen .sh { font-weight: 800; font-size: 15px; margin-bottom: 4px; }
+.scen dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; margin: 0; font-size: 14px; }
+.scen dt { color: var(--ink-soft); min-width: 0; }
+.scen dd { margin: 0; text-align: right; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.scen dd.pb { font-size: 18px; color: var(--accent); }
+.neg { color: var(--bad); }
+.rp-cond { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; font-size: 14px; margin: 0; }
+.rp-cond dt { color: var(--ink-soft); white-space: nowrap; }
+.rp-cond dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.rp-notes { font-size: 13px; margin: 0; padding-left: 1.3em; }
+.rp-notes li + li { margin-top: 3px; }
+.rp-foot { margin-top: 14px; font-size: 12px; color: var(--ink-soft); text-align: right; overflow-wrap: anywhere; }
+.chart, .c-before, .c-after, .rp-kpi.hl { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+@media print {
+  @page { size: A4; margin: 12mm; }
+  body { background: #fff; font-size: 12px; }
+  .wrap { max-width: none; padding: 0; }
+  .no-print, .toast, dialog { display: none !important; }
+  .report { border: none; box-shadow: none; padding: 0; }
+  .report h3 { margin-top: 14px; font-size: 14px; }
+  .rp-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .scen { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .scen dl { font-size: 12px; }
+  .scen dd.pb { font-size: 15px; }
+  .rp-kpi b { font-size: 15px; }
+  .tblwrap { overflow: visible; }
+  .report section, .scen > div, .rp-kpi { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<main id="app" class="wrap ag sim" aria-live="polite"></main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="config.js"></script>
+<script>
+(function () {
+  'use strict';
+  // 自社版シミュレーション(蓄電池の導入による電気料金の削減の試算)
+  //   ログインは agency.html と同じ(代理店ID・パスワード / オーナーアカウント)。トークンも agency.html と共有(localStorage の agc_token)。
+  //   代理店: kj_agency_sims / sim / save_sim / delete_sim(自分の分だけ。DB側でも確認)
+  //   オーナー: kj_admin_sims / sim / save_sim / delete_sim(全代理店分を閲覧、作成・修正・削除は自分の分だけ)
+  //            kj_admin_save_sim_settings(削減率・上昇率シナリオ。オーナーだけ)
+  //   保存時はサーバーが設定の削減率で計算し直して保存する(画面の計算結果は使わない。migrations/009)。
+  //   この画面の calc() は保存前の「試算する」の表示用。式は kouji.sim_calc と同じにしておくこと。
+  var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
+  var AREAS = ['北海道', '東北', '東京', '中部', '北陸', '関西', '中国', '四国', '九州'];
+  var CAPS = [10, 15, 20, 30, 40, 50, 60];
+  var PLANS = ['GL', 'GH'];
+  var DEFAULT_PRICE = 2000000;
+  // 季節指数(1月→12月)。一般的な家庭の電気使用量の季節変動(冬の暖房・夏の冷房で多く、春・秋に少ない)を
+  // 目安として置いた定数。実測データではない。基準月の値 × (その月の指数 ÷ 基準月の指数) で他の月を推計する
+  var SEASON = [1.25, 1.30, 1.15, 0.95, 0.80, 0.80, 0.95, 1.15, 1.05, 0.85, 0.85, 1.10];
+  var WARRANTY_YEARS = 15;
+
+  var app = document.getElementById('app');
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+    del: function (k) { try { localStorage.removeItem(k); } catch (e) {} }
+  };
+  var token = store.get('agc_token');
+  var agencyName = store.get('agc_name') || '';
+  var mode = null;  // 'agency' | 'owner'
+  var loginKind = store.get('agc_login_kind') === 'owner' ? 'owner' : 'agency';
+  var navSeq = 0;
+  var settings = null;      // { reduction_rate, scenario_rates, updated_at? }
+  var sims = [];
+  var ownerFilter = 'all';  // 'all' | 'owner' | 代理店ID
+  var pendingDraft = null;  // 複製のときの下書き(#/new で使う)
+
+  // ---- 共通 ----
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  var toastTimer;
+  function toast(msg, bad) {
+    var t = document.getElementById('toast');
+    t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = 'toast'; }, 4000);
+  }
+  function dt(d) {
+    if (!d) return '—';
+    var x = new Date(d); if (isNaN(x)) return String(d).slice(0, 10).replace(/-/g, '/');
+    return x.getFullYear() + '/' + ('0' + (x.getMonth() + 1)).slice(-2) + '/' + ('0' + x.getDate()).slice(-2);
+  }
+  function num(n) { return Number(n).toLocaleString('ja-JP'); }
+  function yen(n) {
+    if (n == null || isNaN(n)) return '—';
+    n = Number(n); return (n < 0 ? '−' + num(-n) : num(n)) + '円';
+  }
+  function man(n) { return Number(n / 10000).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '万円'; }
+  function pct(r) { return (Math.round(Number(r) * 1000) / 10).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '%'; }
+  function years(y) { return y == null ? '回収できません' : Number(y).toFixed(1) + '年'; }
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var a = new Uint8Array(16); crypto.getRandomValues(a);
+    a[6] = (a[6] & 0x0f) | 0x40; a[8] = (a[8] & 0x3f) | 0x80;
+    var h = Array.prototype.map.call(a, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
+  // 「2,000,000」「200万」「２００万円」などを円の整数に。読めなければ null
+  function parseYen(v) {
+    var s = String(v == null ? '' : v).normalize('NFKC').replace(/[,\s円¥]/g, '');
+    if (!s) return null;
+    var m = /^(\d+(?:\.\d+)?)(万)?$/.exec(s);
+    if (!m) return null;
+    return Math.round(Number(m[1]) * (m[2] ? 10000 : 1));
+  }
+  function parseNum(v) {
+    var s = String(v == null ? '' : v).normalize('NFKC').replace(/[,\s]/g, '').replace(/kwh$/i, '');
+    if (!s) return null;
+    return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+  }
+
+  // ---- 通信(agency.html と同じ方式) ----
+  function rpc(fn, args) {
+    return fetch(API + '/rest/v1/rpc/' + fn, {
+      method: 'POST', cache: 'no-store',
+      headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args)
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (data) {
+        if (!r.ok) { var e = new Error((data && data.message) || 'error'); e.code = data && data.code; e.status = r.status; throw e; }
+        return data;
+      });
+    });
+  }
+  var sb = null, sbLoading = null;
+  function loadSb() {
+    if (sb) return Promise.resolve(sb);
+    if (!sbLoading) {
+      sbLoading = new Promise(function (resolve, reject) {
+        function make() { try { sb = window.supabase.createClient(API, KEY); resolve(sb); } catch (e) { sbLoading = null; reject(e); } }
+        if (window.supabase && window.supabase.createClient) { make(); return; }
+        var s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+        s.onload = make;
+        s.onerror = function () { sbLoading = null; s.remove(); reject(new Error('sdk')); };
+        document.head.appendChild(s);
+      });
+    }
+    return sbLoading;
+  }
+  function hasOwnerSessionHint() {
+    try { for (var i = 0; i < localStorage.length; i++) { if (/^sb-.+-auth-token$/.test(localStorage.key(i) || '')) return true; } } catch (e) {}
+    return false;
+  }
+  function ownerRpc(fn, args) {
+    return loadSb().then(function (c) { return c.rpc(fn, args || {}); }).then(function (r) {
+      if (r.error) { var e = new Error(r.error.message || 'error'); e.code = r.error.code; throw e; }
+      return r.data;
+    });
+  }
+  function checkOwner() { return ownerRpc('is_owner').then(function (d) { return d === true; }); }
+  function clearSession() { token = null; store.del('agc_token'); store.del('agc_name'); }
+  function go(h) { if (location.hash === h) route(); else location.hash = h; }
+
+  var api = {
+    list: function () { return mode === 'owner' ? ownerRpc('kj_admin_sims') : rpc('kj_agency_sims', { p_token: token }); },
+    get: function (id) { return mode === 'owner' ? ownerRpc('kj_admin_sim', { p_id: id }) : rpc('kj_agency_sim', { p_token: token, p_id: id }); },
+    save: function (p) { return mode === 'owner' ? ownerRpc('kj_admin_save_sim', { p: p }) : rpc('kj_agency_save_sim', { p_token: token, p: p }); },
+    del: function (id) { return mode === 'owner' ? ownerRpc('kj_admin_delete_sim', { p_id: id }) : rpc('kj_agency_delete_sim', { p_token: token, p_id: id }); },
+    // 商談の紐付け候補。代理店権限の無い代理店などで読めなければ紐付け欄を出さない(エラーにしない)
+    leads: function () {
+      var p = mode === 'owner' ? ownerRpc('kj_admin_leads') : rpc('kj_agency_leads', { p_token: token }).then(function (r) { return (r && r.leads) || []; });
+      return p.catch(function () { return []; });
+    },
+    saveSettings: function (rate, arr) { return ownerRpc('kj_admin_save_sim_settings', { p_reduction_rate: rate, p_scenario_rates: arr }); }
+  };
+
+  function ownerExpired() {
+    mode = null;
+    var after = function () { viewLogin('ログインの有効期限が切れたか、オーナーのアカウントではありません。もう一度ログインしてください。', 'owner'); };
+    loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
+  }
+  function onError(e, fallback) {
+    if (mode === 'owner' && e && (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST303')) { ownerExpired(); return; }
+    if (mode === 'owner' && e && e.message === 'sdk') { toast('ログインの準備ができませんでした。電波の良い場所でページを読み込み直してください', true); return; }
+    if (mode !== 'owner' && e && (e.code === '28000' || e.message === 'unauthorized')) {
+      clearSession(); mode = null;
+      viewLogin('ログインの有効期限が切れました。もう一度ログインしてください。', 'agency');
+      return;
+    }
+    if (e && (e.code === 'P0001' || e.code === 'P0002' || e.code === '54000') && e.message) { toast(e.message, true); return; }
+    if (e && e.code === 'PGRST202') { toast('シミュレーションの準備がまだできていません(データベースの更新待ち)。メディコムにご連絡ください', true); return; }
+    toast(fallback || '通信に失敗しました。電波の良い場所でもう一度お試しください', true);
+  }
+
+  // ---- ヘッダー・ログイン(agency.html と同じ) ----
+  function header() {
+    if (mode === 'owner') {
+      return '<div class="top withnav no-print"><div class="brand">シミュレーション<small>オーナーモード</small></div>' +
+        '<div class="topnav"><a class="btn ghost small" href="home.html">管理ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
+    }
+    return '<div class="top no-print"><div class="brand">シミュレーション<small>株式会社メディコム</small></div>' +
+      (mode === 'agency' && token ? '<div class="who"><span class="who-name">' + esc(agencyName) + '</span><br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') + '</div>';
+  }
+  function homeBtn() { return '<a class="btn block home-back no-print" href="agency.html">← ホームへ戻る</a>'; }
+  function bindHeader() { var b = document.getElementById('logout'); if (b) b.addEventListener('click', logout); }
+  function logout() {
+    if (mode === 'owner') {
+      mode = null;
+      var after = function () { toast('ログアウトしました'); viewLogin(null, 'owner'); };
+      loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
+      return;
+    }
+    if (token) rpc('kj_agency_logout', { p_token: token }).catch(function () {});
+    clearSession(); mode = null; toast('ログアウトしました'); viewLogin(null, 'agency');
+  }
+  function setAgencyName(n) {
+    if (mode !== 'agency' || !n || n === agencyName) return;
+    agencyName = n; store.set('agc_name', agencyName);
+    var w = app.querySelector('.who-name'); if (w) w.textContent = agencyName;
+  }
+  function loginTabs(kind) {
+    function tab(k, label) { return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>'; }
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agency', '代理店・施工店') + tab('owner', 'オーナーログイン') + '</div>';
+  }
+  function bindLoginTabs() {
+    Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
+      t.addEventListener('click', function () { var k = t.getAttribute('data-kind'); store.set('agc_login_kind', k); viewLogin(null, k); });
+    });
+  }
+  function viewLogin(msg, kind) {
+    ++navSeq;
+    loginKind = kind || loginKind;
+    if (loginKind === 'owner') { viewOwnerLogin(msg); return; }
+    app.innerHTML = header() + loginTabs('agency') +
+      '<div class="card"><h1>ログイン</h1><p class="sub">メディコムからお知らせしたIDとパスワードを入力してください(代理店ページと同じです)。</p>' +
+      (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
+      '<form id="f" autocomplete="on" novalidate>' +
+      '<label class="field"><span>ID</span><input id="lid" name="username" type="text" lang="en" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>' +
+      '<label class="field"><span>パスワード</span><input id="pw" name="password" type="password" autocomplete="current-password" required></label>' +
+      '<button class="btn primary block" id="go" type="submit">ログイン</button></form></div>';
+    bindLoginTabs();
+    document.getElementById('f').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var id = document.getElementById('lid').value.normalize('NFKC').replace(/\s/g, '');
+      var pw = document.getElementById('pw').value.normalize('NFKC');
+      if (!id || !pw) { viewLogin('IDとパスワードを入力してください'); return; }
+      var gob = document.getElementById('go'); if (gob.disabled) return; gob.disabled = true; gob.textContent = '確認中…';
+      rpc('kj_agency_login', { p_login_id: id, p_password: pw }).then(function (r) {
+        if (r && r.ok) {
+          token = r.token; agencyName = r.agency_name || '';
+          store.set('agc_token', token); store.set('agc_name', agencyName);
+          mode = 'agency'; route();
+        } else if (r && r.error === 'locked') viewLogin('入力の誤りが続いたため、一時的に使えません。15分ほどしてからもう一度お試しください。');
+        else if (r && r.error === 'disabled') viewLogin('このIDは現在使えません。メディコムの担当にお問い合わせください。');
+        else viewLogin('IDまたはパスワードが違います');
+      }).catch(function () { viewLogin('通信に失敗しました。電波の良い場所でもう一度お試しください'); });
+    });
+    var first = document.getElementById('lid'); if (first) first.focus();
+  }
+  function viewOwnerLogin(msg) {
+    app.innerHTML = header() + loginTabs('owner') +
+      '<div class="card"><h1>オーナーログイン</h1><p class="sub">施工管理の管理画面と同じ、オーナーのアカウント(メールアドレス・パスワード)でログインします。</p>' +
+      (msg ? '<div class="notice bad" role="alert">' + esc(msg) + '</div>' : '') +
+      '<form id="f" autocomplete="on" novalidate>' +
+      '<label class="field"><span>メールアドレス</span><input id="em" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>' +
+      '<label class="field"><span>パスワード</span><input id="pw" type="password" autocomplete="current-password" required></label>' +
+      '<button class="btn primary block" id="go" type="submit">ログイン</button></form></div>';
+    bindLoginTabs();
+    loadSb().catch(function () {});
+    document.getElementById('f').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var em = document.getElementById('em').value.trim(), pw = document.getElementById('pw').value;
+      if (!em || !pw) { viewOwnerLogin('メールアドレスとパスワードを入力してください'); return; }
+      var gob = document.getElementById('go'); if (gob.disabled) return; gob.disabled = true; gob.textContent = '確認中…';
+      loadSb().then(function (c) {
+        return c.auth.signInWithPassword({ email: em, password: pw }).then(function (r) {
+          if (r.error) { viewOwnerLogin('メールアドレスまたはパスワードが違います'); return; }
+          return checkOwner().then(function (ok) {
+            if (ok) { mode = 'owner'; route(); return; }
+            return c.auth.signOut().then(function () { viewOwnerLogin('このアカウントには権限がありません。オーナーのアカウントでログインしてください。'); });
+          });
+        });
+      }).catch(function () { viewOwnerLogin('通信に失敗しました。電波の良い場所でもう一度お試しください'); });
+    });
+    var first = document.getElementById('em'); if (first) first.focus();
+  }
+
+  // =====================================================================
+  // 計算(kouji.sim_calc と同じ式。保存前の試算表示用)
+  // =====================================================================
+  function calc(monthly, price, rate, scen) {
+    var bp = Math.round(rate * 10000);  // 削減率を万分率の整数にして、丸めの誤差をサーバー(numeric)とそろえる
+    var before = 0, after = 0, months = [];
+    monthly.slice().sort(function (a, b) { return a.m - b.m; }).forEach(function (x) {
+      var b = Number(x.fee), a = Math.round(b * (10000 - bp) / 10000);
+      before += b; after += a;
+      months.push({ m: x.m, before: b, after: a, saving: b - a });
+    });
+    var s = before - after;
+    var scenarios = scen.map(function (r) {
+      r = Number(r);
+      var c15, c20, pb;
+      if (r === 0) { c15 = s * 15; c20 = s * 20; pb = s > 0 ? price / s : null; }
+      else {
+        c15 = Math.round(s * (Math.pow(1 + r, 15) - 1) / r);
+        c20 = Math.round(s * (Math.pow(1 + r, 20) - 1) / r);
+        pb = s > 0 ? Math.log(1 + r * price / s) / Math.log(1 + r) : null;
+      }
+      return { rate: r, cum15: c15, cum20: c20, net15: c15 - price, net20: c20 - price, payback_years: pb == null ? null : Math.round(pb * 10) / 10 };
+    });
+    return { before_year: before, after_year: after, saving_year: s, saving_rate: before > 0 ? Math.round(s / before * 10000) / 10000 : null,
+      reduction_rate: rate, purchase_price: price, months: months, scenarios: scenarios };
+  }
+  // 一覧の「回収年数」に使うシナリオ(上昇率3%。無ければ真ん中)
+  function mainScenario(list) {
+    list = list || [];
+    return list.filter(function (x) { return Math.abs(Number(x.rate) - 0.03) < 1e-9; })[0] || list[Math.floor((list.length - 1) / 2)] || null;
+  }
+  function estimate(baseMonth, baseVal, m, digits) {
+    if (baseVal == null || isNaN(baseVal)) return null;
+    var v = baseVal * SEASON[m - 1] / SEASON[baseMonth - 1];
+    var f = Math.pow(10, digits || 0);
+    return Math.round(v * f) / f;
+  }
+
+  // =====================================================================
+  // 一覧
+  // =====================================================================
+  function viewList() {
+    var my = ++navSeq;
+    app.innerHTML = header() + homeBtn() + '<h1>シミュレーション</h1><p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    bindHeader();
+    api.list().then(function (r) {
+      if (my !== navSeq) return;
+      settings = (r && r.settings) || null;
+      sims = (r && r.sims) || [];
+      setAgencyName(r && r.agency_name);
+      renderList();
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      onError(e, '一覧を読み込めませんでした');
+      if (!mode) return;
+      app.innerHTML = header() + homeBtn() + '<h1>シミュレーション</h1><div class="notice bad">読み込めませんでした。</div><button class="btn block" id="rl" type="button">もう一度読み込む</button>';
+      bindHeader(); document.getElementById('rl').addEventListener('click', viewList);
+    });
+  }
+  function settingsCard() {
+    var s = settings || { reduction_rate: 0.35, scenario_rates: [0, 0.03, 0.05] };
+    var sc = (s.scenario_rates || []).slice(0, 5);
+    while (sc.length < 3) sc.push('');
+    var pv = function (r) { return r === '' || r == null ? '' : String(Math.round(Number(r) * 10000) / 100); };
+    return '<details class="card no-print" style="margin-bottom:16px"><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:800">計算の設定(オーナーだけが変更できます)</summary>' +
+      '<form id="stf" novalidate style="margin-top:8px">' +
+      '<p class="small muted" style="margin-top:0">今の設定: 削減率 <b>' + pct(s.reduction_rate) + '</b> / 上昇率 <b>' + (s.scenario_rates || []).map(pct).join('・') + '</b>' +
+      (s.updated_at ? '(' + dt(s.updated_at) + ' 更新)' : '') + '<br>代理店の画面には設定欄を出しません。変更すると、これから保存するシミュレーションに使われます(保存済みのものは保存した時点の値のまま。開いて保存し直すと新しい値で計算し直します)。</p>' +
+      '<label class="field"><span>削減率(%)</span><input name="rr" type="text" inputmode="decimal" maxlength="6" value="' + pv(s.reduction_rate) + '"></label>' +
+      '<div class="field"><span style="display:block;font-weight:700;margin-bottom:4px">電気料金の上昇率シナリオ(%/年・空欄は使わない)</span>' +
+      '<div class="grid2" style="grid-template-columns:repeat(' + sc.length + ',minmax(0,1fr));gap:8px">' +
+      sc.map(function (r, i) { return '<input name="sc" type="text" inputmode="decimal" maxlength="5" aria-label="シナリオ' + (i + 1) + '" value="' + pv(r) + '">'; }).join('') +
+      '</div></div>' +
+      '<button class="btn primary block" id="sts" type="submit">設定を保存する</button></form></details>';
+  }
+  function bindSettings() {
+    var f = document.getElementById('stf'); if (!f) return;
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var b = document.getElementById('sts'); if (b.disabled) return;
+      var rr = parseNum(f.elements.rr.value);
+      if (rr == null || isNaN(rr) || rr <= 0 || rr >= 100) { toast('削減率は 0 より大きく 100 未満の%で入力してください(例: 35)', true); return; }
+      var arr = [], bad = false;
+      Array.prototype.forEach.call(f.querySelectorAll('input[name=sc]'), function (i) {
+        var v = parseNum(i.value);
+        if (v == null) return;
+        if (isNaN(v) || v > 20) bad = true; else arr.push(Math.round(v * 100) / 10000);
+      });
+      if (bad || !arr.length) { toast('上昇率は 0〜20 の%で1つ以上入力してください(例: 0・3・5)', true); return; }
+      var rate = Math.round(rr * 100) / 10000;
+      if (!confirm('削減率 ' + pct(rate) + '、上昇率 ' + arr.map(pct).join('・') + ' に変更します。代理店のこれからの試算にも使われます。よろしいですか?')) return;
+      b.disabled = true; b.textContent = '保存中…';
+      api.saveSettings(rate, arr).then(function (s) {
+        settings = s; toast('設定を保存しました'); renderList();
+      }).catch(function (e) { b.disabled = false; b.textContent = '設定を保存する'; onError(e, '設定を保存できませんでした'); });
+    });
+  }
+  function simCard(x) {
+    var sc = mainScenario(x.scenarios);
+    var who = mode === 'owner' ? (x.channel === '店主' ? 'オーナー' : (x.agency_name || '代理店')) : '';
+    return '<a class="card proj" href="#/s/' + esc(x.id) + '">' +
+      '<div class="hd"><div class="name">' + esc(x.customer_name) + ' 様</div></div>' +
+      '<div class="small muted" style="overflow-wrap:anywhere">保存 ' + dt(x.updated_at || x.created_at) +
+      (who ? '・作成: ' + esc(who) : '') + (x.lead_no ? '・商談No.' + esc(x.lead_no) : '') + '</div>' +
+      '<dl class="dl"><dt>初年度の削減額</dt><dd class="money">' + yen(x.saving_year) + '</dd>' +
+      '<dt>回収年数' + (sc ? '(上昇率' + pct(sc.rate) + ')' : '') + '</dt><dd class="money">' + (sc ? years(sc.payback_years) : '—') + '</dd>' +
+      '<dt>購入価格</dt><dd class="money">' + yen(x.purchase_price) + '</dd></dl></a>';
+  }
+  function renderList() {
+    var owner = mode === 'owner';
+    var list = sims;
+    var filterHtml = '';
+    if (owner) {
+      var ags = {};
+      sims.forEach(function (x) { if (x.agency_id) ags[x.agency_id] = x.agency_name || x.agency_code || '代理店'; });
+      var ids = Object.keys(ags).sort(function (a, b) { return String(ags[a]).localeCompare(String(ags[b]), 'ja'); });
+      if (ownerFilter !== 'all' && ownerFilter !== 'owner' && !ags[ownerFilter]) ownerFilter = 'all';
+      list = sims.filter(function (x) {
+        return ownerFilter === 'all' || (ownerFilter === 'owner' ? x.channel === '店主' : x.agency_id === ownerFilter);
+      });
+      var cnt = function (f) { return sims.filter(f).length; };
+      filterHtml = '<label class="field no-print"><span>作成者で絞り込み</span><select id="flt">' +
+        '<option value="all"' + (ownerFilter === 'all' ? ' selected' : '') + '>すべて(' + sims.length + '件)</option>' +
+        '<option value="owner"' + (ownerFilter === 'owner' ? ' selected' : '') + '>オーナー(' + cnt(function (x) { return x.channel === '店主'; }) + '件)</option>' +
+        ids.map(function (id) {
+          return '<option value="' + esc(id) + '"' + (ownerFilter === id ? ' selected' : '') + '>' + esc(ags[id]) + '(' + cnt(function (x) { return x.agency_id === id; }) + '件)</option>';
+        }).join('') + '</select></label>';
+    }
+    app.innerHTML = header() + homeBtn() +
+      '<h1>シミュレーション</h1>' +
+      '<p class="sub">' + (owner ? 'すべての代理店とオーナーのシミュレーションを見られます。修正・削除はオーナーが作ったものだけです(代理店の分は「複製」して使えます)。'
+        : 'お客様の電気料金から、蓄電池を導入した場合の削減額と回収年数を試算します。ここで作ったものは、貴社だけが見られます(メディコムも内容を確認できます)。') + '</p>' +
+      '<a class="btn primary block no-print" href="#/new" style="margin-bottom:16px">＋ 新しく作る</a>' +
+      (owner ? settingsCard() : '') + filterHtml +
+      (list.length ? '<div class="cards">' + list.map(simCard).join('') + '</div>'
+        : '<p class="muted">' + (sims.length ? 'この条件のシミュレーションはありません。' : 'まだシミュレーションはありません。「新しく作る」から作成してください。') + '</p>') +
+      '<div style="margin-top:20px">' + homeBtn() + '</div>';
+    bindHeader(); bindSettings();
+    var flt = document.getElementById('flt');
+    if (flt) flt.addEventListener('change', function () { ownerFilter = flt.value; renderList(); });
+  }
+
+  // =====================================================================
+  // 入力フォーム(新規・修正・複製)
+  // =====================================================================
+  function blankDraft() {
+    var d = new Date(); var bm = d.getMonth() === 0 ? 12 : d.getMonth(); // 先月
+    return { id: uuid(), isNew: true, lead_id: null, customer_name: '', area: '', contract_capacity: '', plan: '', units: 1,
+      purchase_price: DEFAULT_PRICE, base_month: bm, base_fee: null, base_kwh: null, monthly: null, note: '' };
+  }
+  function draftFromSim(s, asCopy) {
+    var d = {
+      id: asCopy ? uuid() : s.id, isNew: !!asCopy, copy: !!asCopy, lead_id: s.lead_id || null,
+      customer_name: asCopy ? String(s.customer_name || '').slice(0, 96) + '(複製)' : s.customer_name,
+      area: s.area, contract_capacity: s.contract_capacity, plan: s.plan, units: s.units,
+      purchase_price: s.purchase_price, base_month: s.base_month, base_fee: s.base_fee, base_kwh: s.base_kwh,
+      monthly: (s.monthly || []).map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: !!x.est }; }), note: s.note || ''
+    };
+    return d;
+  }
+  function viewNew() {
+    var my = ++navSeq;
+    var d = pendingDraft || blankDraft(); pendingDraft = null;
+    if (settings) { renderForm(d); return; }
+    app.innerHTML = header() + homeBtn() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>'; bindHeader();
+    api.list().then(function (r) {
+      if (my !== navSeq) return;
+      settings = (r && r.settings) || null; sims = (r && r.sims) || []; setAgencyName(r && r.agency_name);
+      renderForm(d);
+    }).catch(function (e) { if (my !== navSeq) return; onError(e, '読み込めませんでした'); if (mode) go('#/'); });
+  }
+  function viewEdit(id) {
+    var my = ++navSeq;
+    app.innerHTML = header() + homeBtn() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>'; bindHeader();
+    api.get(id).then(function (r) {
+      if (my !== navSeq) return;
+      settings = r.settings || settings;
+      var s = r.sim;
+      if (mode === 'owner' && s.channel !== '店主') { toast('代理店のシミュレーションは修正できません。「複製」して使ってください', true); go('#/s/' + id); return; }
+      renderForm(draftFromSim(s, false));
+    }).catch(function (e) { if (my !== navSeq) return; onError(e, '読み込めませんでした'); if (mode) go('#/'); });
+  }
+
+  function opt(v, label, cur) { return '<option value="' + esc(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + esc(label) + '</option>'; }
+
+  function renderForm(d) {
+    var st = {
+      months: [], baseMonth: Number(d.base_month) || 1,
+      baseFee: d.base_fee == null ? null : Number(d.base_fee), baseKwh: d.base_kwh == null ? null : Number(d.base_kwh)
+    };
+    for (var m = 1; m <= 12; m++) {
+      var x = (d.monthly || []).filter(function (y) { return Number(y.m) === m; })[0];
+      st.months.push(x ? { m: m, fee: x.fee == null ? null : Number(x.fee), kwh: x.kwh == null ? null : Number(x.kwh), est: !!x.est }
+        : { m: m, fee: null, kwh: null, est: true });
+    }
+    var s = settings || {};
+    var title = d.copy ? 'シミュレーションの複製' : (d.isNew ? '新しいシミュレーション' : 'シミュレーションの修正');
+    app.innerHTML = header() + '<div class="no-print">' + homeBtn() +
+      '<h1>' + title + '</h1>' +
+      '<p class="sub">計算に使う削減率は <b>' + (s.reduction_rate != null ? pct(s.reduction_rate) : '—') + '</b>、電気料金の上昇率は <b>' +
+      (s.scenario_rates || []).map(pct).join('・') + '</b> です(メディコムが設定。この画面では変えられません)。</p>' +
+      '<form id="sf" class="card" novalidate>' +
+      '<h2>お客様</h2>' +
+      '<label class="field"><span>お客様氏名 *</span><input name="customer_name" type="text" maxlength="100" autocomplete="off" value="' + esc(d.customer_name) + '"></label>' +
+      '<div id="leadbox"></div>' +
+      '<div class="grid2">' +
+      '<label class="field"><span>エリア *</span><select name="area">' + opt('', '選んでください', d.area) + AREAS.map(function (a) { return opt(a, a, d.area); }).join('') + '</select></label>' +
+      '<label class="field"><span>契約容量 *</span><select name="contract_capacity">' + opt('', '選んでください', d.contract_capacity) + CAPS.map(function (c) { return opt(c, c + 'A', d.contract_capacity); }).join('') + '</select></label>' +
+      '<label class="field"><span>プラン *</span><select name="plan">' + opt('', '選んでください', d.plan) + PLANS.map(function (p) { return opt(p, p, d.plan); }).join('') + '</select></label>' +
+      '<label class="field"><span>台数 *</span><input name="units" type="number" inputmode="numeric" min="1" max="99" value="' + esc(d.units) + '"></label>' +
+      '</div>' +
+      '<label class="field"><span>購入価格(円・合計) *</span><input name="purchase_price" type="text" inputmode="numeric" maxlength="14" autocomplete="off" value="' + esc(d.purchase_price == null ? '' : num(d.purchase_price)) + '">' +
+      '<span class="hint" id="pp_hint"></span></label>' +
+      '<h2 style="margin-top:12px">電気料金(基準月)</h2>' +
+      '<p class="small muted" style="margin-top:0">お客様の明細から、1か月分の電気料金と使用量を入れてください。他の月は季節の変動の目安から推計します(下の月別で直せます)。</p>' +
+      '<div class="grid2">' +
+      '<label class="field"><span>基準月 *</span><select name="base_month">' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (m) { return opt(m, m + '月', st.baseMonth); }).join('') + '</select></label>' +
+      '<label class="field"><span>基準月の電気料金(円) *</span><input name="base_fee" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="例: 20,000" value="' + esc(st.baseFee == null ? '' : num(st.baseFee)) + '"></label>' +
+      '<label class="field"><span>基準月の使用量(kWh)</span><input name="base_kwh" type="text" inputmode="decimal" maxlength="9" autocomplete="off" placeholder="例: 450" value="' + esc(st.baseKwh == null ? '' : st.baseKwh) + '"></label>' +
+      '</div>' +
+      '<details id="mdet" class="log"' + (d.isNew && !d.monthly ? '' : ' open') + '><summary>月別の電気料金・使用量(12か月)を確認・修正する</summary>' +
+      '<p class="small muted">点線の枠は推計値です。明細などで分かる月は上書きしてください(上書きした月は推計し直しません)。基準月の行は上の入力と同じです。</p>' +
+      '<div class="mgrid" id="mgrid"></div>' +
+      '<div class="acts"><button class="btn small ghost" id="reest" type="button">すべて推計値に戻す</button></div></details>' +
+      '<label class="field" style="margin-top:12px"><span>メモ(任意・提案書には出ません)</span><textarea name="note" rows="2" maxlength="1000">' + esc(d.note) + '</textarea></label>' +
+      '<div class="acts"><button class="btn" id="pv" type="button">試算する(保存しない)</button><button class="btn primary" id="sv" type="submit">保存する</button></div>' +
+      '</form>' +
+      (d.isNew ? '' : '<div class="acts"><a class="btn ghost" href="#/s/' + esc(d.id) + '">修正をやめる</a></div>') +
+      '</div>' +
+      '<div id="preview" style="margin-top:20px"></div>' +
+      '<div style="margin-top:20px">' + homeBtn() + '</div>';
+    bindHeader();
+
+    var f = document.getElementById('sf');
+    var grid = document.getElementById('mgrid');
+
+    function drawGrid() {
+      grid.innerHTML = '<div class="mh">月</div><div class="mh">料金(円)</div><div class="mh">使用量(kWh)</div>' + st.months.map(function (x) {
+        var base = x.m === st.baseMonth;
+        var cls = !base && x.est ? ' class="est"' : '';
+        return '<div class="mm">' + x.m + '月' + (base ? '<small>基準月</small>' : '') + '</div>' +
+          '<input data-m="' + x.m + '" data-k="fee" type="text" inputmode="numeric" maxlength="10" aria-label="' + x.m + '月の電気料金(円)"' + cls + (base ? ' readonly' : '') +
+          ' value="' + (x.fee == null ? '' : num(x.fee)) + '">' +
+          '<input data-m="' + x.m + '" data-k="kwh" type="text" inputmode="decimal" maxlength="8" aria-label="' + x.m + '月の使用量(kWh)"' + cls + (base ? ' readonly' : '') +
+          ' value="' + (x.kwh == null ? '' : x.kwh) + '">';
+      }).join('');
+    }
+    // 基準月の値と推計の月を計算し直す(上書きした月はそのまま)
+    function reestimate() {
+      st.months.forEach(function (x) {
+        if (x.m === st.baseMonth) { x.fee = st.baseFee; x.kwh = st.baseKwh; x.est = false; return; }
+        if (!x.est) return;
+        x.fee = estimate(st.baseMonth, st.baseFee, x.m, 0);
+        x.kwh = estimate(st.baseMonth, st.baseKwh, x.m, 1);
+      });
+    }
+    function refreshGridValues() {
+      Array.prototype.forEach.call(grid.querySelectorAll('input[data-m]'), function (i) {
+        var x = st.months[Number(i.getAttribute('data-m')) - 1];
+        if (x.m !== st.baseMonth && !x.est) return;
+        var v = x[i.getAttribute('data-k')];
+        i.value = v == null ? '' : (i.getAttribute('data-k') === 'fee' ? num(v) : v);
+      });
+    }
+    function readBase() {
+      var bf = parseYen(f.elements.base_fee.value), bk = parseNum(f.elements.base_kwh.value);
+      st.baseFee = bf == null ? null : bf;
+      st.baseKwh = bk == null || isNaN(bk) ? null : Math.round(bk * 10) / 10;
+    }
+    function ppHint() {
+      var v = parseYen(f.elements.purchase_price.value);
+      document.getElementById('pp_hint').textContent = v != null && v > 0 ? '= ' + man(v) + '(初期値は200万円)' : '例: 2,000,000(200万 と入れても計算します)';
+    }
+    // 保存済み・複製のデータで月別が無い(古い形)ときは推計で埋める
+    if (!d.monthly || !d.monthly.length) { st.months.forEach(function (x) { x.est = true; }); }
+    reestimate(); drawGrid(); ppHint();
+
+    f.elements.purchase_price.addEventListener('input', ppHint);
+    f.elements.base_month.addEventListener('change', function () {
+      var old = st.baseMonth;
+      st.baseMonth = Number(f.elements.base_month.value);
+      // 元の基準月の行は推計の月に戻す
+      if (old !== st.baseMonth) st.months[old - 1].est = true;
+      readBase(); reestimate(); drawGrid();
+    });
+    ['base_fee', 'base_kwh'].forEach(function (n) {
+      f.elements[n].addEventListener('input', function () { readBase(); reestimate(); refreshGridValues(); });
+    });
+    grid.addEventListener('input', function (ev) {
+      var i = ev.target; if (!i.hasAttribute('data-m')) return;
+      var x = st.months[Number(i.getAttribute('data-m')) - 1];
+      if (x.m === st.baseMonth) return;
+      var k = i.getAttribute('data-k');
+      if (x.est) {
+        // 最初に手で直した時点で、その月は料金・使用量とも「入力した値」に(もう片方は今の推計値のまま固定)
+        x.est = false;
+        Array.prototype.forEach.call(grid.querySelectorAll('input[data-m="' + x.m + '"]'), function (y) { y.classList.remove('est'); });
+      }
+      if (k === 'fee') { var v = parseYen(i.value); x.fee = v; }
+      else { var w = parseNum(i.value); x.kwh = w == null || isNaN(w) ? null : Math.round(w * 10) / 10; x.kwhBad = w != null && isNaN(w); }
+    });
+    document.getElementById('reest').addEventListener('click', function () {
+      st.months.forEach(function (x) { x.est = x.m !== st.baseMonth; x.kwhBad = false; });
+      readBase(); reestimate(); drawGrid();
+    });
+
+    // 商談の紐付け(任意)。候補が取れたときだけ出す
+    api.leads().then(function (ls) {
+      var box = document.getElementById('leadbox'); if (!box) return;
+      ls = (ls || []).filter(function (l) { return l.status !== '失注' || l.id === d.lead_id; });
+      if (!ls.length && !d.lead_id) return;
+      var has = ls.some(function (l) { return l.id === d.lead_id; });
+      box.innerHTML = '<label class="field"><span>商談との紐付け(任意)</span><select name="lead_id">' + opt('', '紐付けない', d.lead_id || '') +
+        (d.lead_id && !has ? opt(d.lead_id, '(今の紐付けのまま)', d.lead_id) : '') +
+        ls.map(function (l) {
+          var who = mode === 'owner' ? (l.channel === '代理店' ? '・' + (l.agency_name || '代理店') : (l.channel === '店主' ? '・オーナー' : '・' + (l.channel || ''))) : '';
+          return opt(l.id, 'No.' + l.lead_no + ' ' + l.client_name + '様(' + l.status + who + ')', d.lead_id || '');
+        }).join('') + '</select></label>';
+      var sel = box.querySelector('select');
+      sel.addEventListener('change', function () {
+        var l = ls.filter(function (y) { return y.id === sel.value; })[0];
+        if (l && !f.elements.customer_name.value.trim()) f.elements.customer_name.value = l.client_name;
+      });
+    });
+
+    // 入力を読んでチェック。だめならメッセージを出して null
+    function collect() {
+      readBase();
+      var g = function (n) { return f.elements[n] ? String(f.elements[n].value).normalize('NFKC').trim() : ''; };
+      var p = {
+        id: d.id, lead_id: f.elements.lead_id ? f.elements.lead_id.value || null : (d.lead_id || null),
+        customer_name: f.elements.customer_name.value.trim(), area: g('area'), contract_capacity: g('contract_capacity'), plan: g('plan'),
+        units: parseInt(g('units'), 10), purchase_price: parseYen(g('purchase_price')),
+        base_month: st.baseMonth, base_fee: st.baseFee, base_kwh: st.baseKwh, note: f.elements.note.value.trim(),
+        monthly: st.months.map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: x.m !== st.baseMonth && !!x.est }; })
+      };
+      var err = null;
+      if (!p.customer_name) err = 'お客様氏名を入力してください';
+      else if (AREAS.indexOf(p.area) < 0) err = 'エリアを選んでください';
+      else if (!p.contract_capacity) err = '契約容量を選んでください';
+      else if (PLANS.indexOf(p.plan) < 0) err = 'プランを選んでください';
+      else if (!(p.units >= 1 && p.units <= 99)) err = '台数は1〜99で入力してください';
+      else if (p.purchase_price == null || p.purchase_price < 1 || p.purchase_price > 999999999) err = '購入価格を円で入力してください(例: 2,000,000)';
+      else if (p.base_fee == null || p.base_fee < 1 || p.base_fee > 9999999) err = '基準月の電気料金を円で入力してください(例: 20,000)';
+      else if (f.elements.base_kwh.value.trim() && (st.baseKwh == null || st.baseKwh > 99999)) err = '基準月の使用量は数字(kWh)で入力してください';
+      else {
+        var bad = st.months.filter(function (x) { return x.fee == null || x.fee > 9999999 || x.kwhBad || (x.kwh != null && x.kwh > 99999); })[0];
+        if (bad) { err = bad.m + '月の電気料金・使用量を数字で入力してください'; document.getElementById('mdet').open = true; }
+      }
+      if (err) { toast(err, true); return null; }
+      p.units = String(p.units);
+      return p;
+    }
+    document.getElementById('pv').addEventListener('click', function () {
+      var p = collect(); if (!p) return;
+      var rate = Number(s.reduction_rate), scen = (s.scenario_rates || []).map(Number);
+      var view = { customer_name: p.customer_name, area: p.area, contract_capacity: p.contract_capacity, plan: p.plan, units: p.units,
+        purchase_price: p.purchase_price, base_month: p.base_month, base_fee: p.base_fee, base_kwh: p.base_kwh, monthly: p.monthly,
+        reduction_rate_snapshot: rate, result: calc(p.monthly, p.purchase_price, rate, scen), preview: true,
+        issuer: mode === 'owner' ? '株式会社メディコム' : agencyName };
+      var pv = document.getElementById('preview');
+      pv.innerHTML = '<div class="notice warn no-print">試算です(まだ保存していません)。保存すると、メディコムの設定でもう一度計算して保存します。</div>' + reportHtml(view) +
+        '<div class="acts no-print"><button class="btn" id="pr" type="button">印刷 / PDF保存</button><button class="btn primary" id="sv2" type="button">この内容で保存する</button></div>';
+      document.getElementById('pr').addEventListener('click', function () { window.print(); });
+      document.getElementById('sv2').addEventListener('click', save);
+      pv.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    var saving = false;
+    function save() {
+      if (saving) return; // 二重押し防止(同じIDで保存するので、もし2回届いても1件)
+      var p = collect(); if (!p) return;
+      saving = true;
+      var btns = [document.getElementById('sv'), document.getElementById('sv2')].filter(Boolean);
+      btns.forEach(function (b) { b.disabled = true; b.textContent = '保存中…'; });
+      api.save(p).then(function (r) {
+        toast('保存しました');
+        go('#/s/' + ((r && r.sim && r.sim.id) || p.id));
+      }).catch(function (e) {
+        saving = false;
+        btns.forEach(function (b) { b.disabled = false; b.textContent = b.id === 'sv' ? '保存する' : 'この内容で保存する'; });
+        onError(e, '保存できませんでした。入力内容をご確認ください');
+      });
+    }
+    f.addEventListener('submit', function (ev) { ev.preventDefault(); save(); });
+  }
+
+  // =====================================================================
+  // 結果(提案書)
+  // =====================================================================
+  function reportHtml(v) {
+    var r = v.result || {};
+    var months = r.months || [];
+    var monthly = {}; (v.monthly || []).forEach(function (x) { monthly[x.m] = x; });
+    var max = Math.max.apply(null, months.map(function (x) { return x.before; }).concat([1]));
+    var hasEst = (v.monthly || []).some(function (x) { return x.est; });
+    var w = function (n) { return Math.max(0, Math.min(100, n / max * 100)).toFixed(1) + '%'; };
+    var kwhTotal = 0, kwhAll = true;
+    months.forEach(function (x) { var k = monthly[x.m] && monthly[x.m].kwh; if (k == null) kwhAll = false; else kwhTotal += Number(k); });
+    var made = v.preview ? dt(new Date()) + '(試算・未保存)' : dt(v.updated_at || v.created_at);
+
+    var html = '<article class="report" id="report">' +
+      '<header class="rp-head"><div class="rp-title">蓄電池導入による電気料金の削減試算</div>' +
+      '<div class="rp-cust">' + esc(v.customer_name) + ' 様</div>' +
+      '<div class="rp-meta">作成日 ' + made + (v.issuer ? ' / 作成 ' + esc(v.issuer) : '') + '</div></header>' +
+
+      '<section><h3>初年度の電気料金(年間)</h3><div class="rp-kpis">' +
+      '<div class="rp-kpi"><span>導入前</span><b>' + yen(r.before_year) + '</b></div>' +
+      '<div class="rp-kpi"><span>導入後</span><b>' + yen(r.after_year) + '</b></div>' +
+      '<div class="rp-kpi hl"><span>削減額</span><b>' + yen(r.saving_year) + '</b></div>' +
+      '<div class="rp-kpi hl"><span>削減率</span><b>' + (r.saving_rate == null ? '—' : pct(r.saving_rate)) + '</b></div>' +
+      '</div></section>' +
+
+      '<section><h3>月別の電気料金</h3><div class="chart" role="img" aria-label="月別の導入前・導入後の電気料金の棒グラフ">' +
+      '<div class="legend"><span><i class="c-before"></i>導入前</span><span><i class="c-after"></i>導入後</span></div>' +
+      months.map(function (x) {
+        return '<div class="crow"><span>' + x.m + '月</span><div class="bars"><i class="c-before" style="width:' + w(x.before) + '"></i><i class="c-after" style="width:' + w(x.after) + '"></i></div></div>';
+      }).join('') +
+      '<div class="scale">棒の右端 = ' + yen(max) + '</div></div>' +
+      '<div class="tblwrap"><table class="mtbl"><colgroup><col style="width:2.6em"><col style="width:4.4em"><col style="width:6.2em"><col style="width:6.2em"><col style="width:6.2em"></colgroup>' +
+      '<thead><tr><th>月</th><th>使用量<br>(kWh)</th><th>導入前<br>(円)</th><th>導入後<br>(円)</th><th>削減額<br>(円)</th></tr></thead><tbody>' +
+      months.map(function (x) {
+        var mm = monthly[x.m] || {};
+        var e = mm.est ? ' class="est"' : '';
+        return '<tr><td>' + x.m + '月' + (mm.est ? '*' : '') + '</td><td' + e + '>' + (mm.kwh == null ? '—' : num(mm.kwh)) + '</td><td' + e + '>' + num(x.before) + '</td><td>' + num(x.after) + '</td><td>' + num(x.saving) + '</td></tr>';
+      }).join('') + '</tbody>' +
+      '<tfoot><tr><td>年間</td><td>' + (kwhAll ? num(Math.round(kwhTotal)) : '—') + '</td><td>' + num(r.before_year) + '</td><td>' + num(r.after_year) + '</td><td>' + num(r.saving_year) + '</td></tr></tfoot></table></div>' +
+      (hasEst ? '<p class="small muted" style="margin:4px 0 0">* の月は、基準月の値から季節の変動の目安で推計した値です。</p>' : '') +
+      '</section>' +
+
+      '<section><h3>電気料金の上昇率別 累計削減額と回収年数</h3><div class="scen">' +
+      (r.scenarios || []).map(function (x) {
+        var n = function (val) { return '<dd class="' + (val < 0 ? 'neg' : '') + '">' + yen(val) + '</dd>'; };
+        return '<div><div class="sh">上昇率 年' + pct(x.rate) + '</div><dl>' +
+          '<dt>回収年数</dt><dd class="pb">' + years(x.payback_years) + '</dd>' +
+          '<dt>15年累計削減額</dt><dd>' + yen(x.cum15) + '</dd>' +
+          '<dt>15年 差引後</dt>' + n(x.net15) +
+          '<dt>20年累計削減額</dt><dd>' + yen(x.cum20) + '</dd>' +
+          '<dt>20年 差引後</dt>' + n(x.net20) + '</dl></div>';
+      }).join('') + '</div>' +
+      '<p class="small muted" style="margin:6px 0 0">差引後 = 累計削減額 − 購入価格(' + yen(r.purchase_price) + ')。回収年数 = 累計削減額が購入価格に達するまでの年数。</p></section>' +
+
+      '<section><h3>試算の条件</h3><dl class="rp-cond">' +
+      '<dt>エリア</dt><dd>' + esc(v.area) + '</dd>' +
+      '<dt>契約容量</dt><dd>' + esc(v.contract_capacity) + 'A</dd>' +
+      '<dt>プラン</dt><dd>' + esc(v.plan) + '</dd>' +
+      '<dt>台数</dt><dd>' + esc(v.units) + '台</dd>' +
+      '<dt>購入価格</dt><dd>' + yen(v.purchase_price) + '</dd>' +
+      '<dt>基準月</dt><dd>' + esc(v.base_month) + '月 / ' + yen(v.base_fee) + (v.base_kwh != null ? ' / ' + num(v.base_kwh) + 'kWh' : '') + '</dd>' +
+      '<dt>削減率</dt><dd>' + pct(v.reduction_rate_snapshot != null ? v.reduction_rate_snapshot : r.reduction_rate) + '(導入後の料金 = 導入前 ×(1 − 削減率))</dd>' +
+      '<dt>上昇率</dt><dd>' + (r.scenarios || []).map(function (x) { return '年' + pct(x.rate); }).join(' / ') + '</dd>' +
+      '</dl></section>' +
+
+      '<section><h3>ご注意</h3><ul class="rp-notes">' +
+      '<li>この試算は削減額を保証するものではありません。実際の削減額は、ご使用状況・天候・電気料金の制度や単価の変更などにより変わります。</li>' +
+      '<li>電気料金は、導入前・導入後とも同じ上昇率で毎年上がる前提で計算しています。</li>' +
+      '<li>機器の保証期間は' + WARRANTY_YEARS + '年です。16年目以降の金額(20年累計など)は、故障しなかった場合の試算です。</li>' +
+      '<li>月別の電気料金・使用量には、基準月の値から一般的な家庭の季節の変動の目安で推計した値を含みます' + (hasEst ? '(表の * の月)' : '') + '。</li>' +
+      '</ul></section>' +
+      '<div class="rp-foot">' + (v.issuer ? esc(v.issuer) : '') + '</div>' +
+      '</article>';
+    return html;
+  }
+
+  function viewSim(id) {
+    var my = ++navSeq;
+    app.innerHTML = header() + homeBtn() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>'; bindHeader();
+    api.get(id).then(function (r) {
+      if (my !== navSeq) return;
+      settings = r.settings || settings;
+      renderSim(r.sim);
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      onError(e, '読み込めませんでした');
+      if (!mode) return;
+      app.innerHTML = header() + homeBtn() + '<div class="notice bad">シミュレーションを表示できませんでした。</div><a class="btn block" href="#/">一覧へ</a>';
+      bindHeader();
+    });
+  }
+  function renderSim(s) {
+    var owner = mode === 'owner';
+    var mine = !owner || s.channel === '店主';
+    s.issuer = owner ? (s.channel === '店主' ? '株式会社メディコム' : (s.agency_name || '')) : agencyName;
+    var st = settings || {};
+    var same = function (a, b) { return Math.abs(Number(a) - Number(b)) < 1e-9; };
+    var cur = (st.scenario_rates || []).map(Number), snap = (s.scenario_snapshot || []).map(Number);
+    var changed = st.reduction_rate != null && (!same(st.reduction_rate, s.reduction_rate_snapshot) || cur.length !== snap.length ||
+      cur.some(function (x, i) { return !same(x, snap[i]); }));
+    var acts = '<div class="acts no-print">' +
+      '<button class="btn primary" id="pr" type="button">印刷 / PDF保存</button>' +
+      (mine ? '<a class="btn" href="#/s/' + esc(s.id) + '/edit">修正する</a>' : '') +
+      '<button class="btn" id="cp" type="button">複製する</button>' +
+      (mine ? '<button class="btn danger" id="dl" type="button">削除</button>' : '') + '</div>';
+    app.innerHTML = header() + '<div class="no-print">' + homeBtn() +
+      '<a class="btn ghost block" href="#/" style="margin-bottom:12px">シミュレーションの一覧へ</a>' +
+      (owner && !mine ? '<div class="notice warn">代理店「' + esc(s.agency_name || '') + '」のシミュレーションです(閲覧のみ。「複製する」でオーナーの分として使えます)。</div>' : '') +
+      (s.lead_no ? '<p class="small muted">商談No.' + esc(s.lead_no) + 'と紐付け</p>' : '') +
+      (s.note ? '<p class="small" style="overflow-wrap:anywhere">メモ: ' + esc(s.note) + '</p>' : '') +
+      (changed ? '<div class="notice warn">この試算は保存した時点の設定(削減率 ' + pct(s.reduction_rate_snapshot) + ')で計算しています。今の設定は削減率 ' + pct(st.reduction_rate) +
+        '・上昇率 ' + cur.map(pct).join('・') + 'です。' + (mine ? '「修正する」から保存し直すと、今の設定で計算し直します。' : '') + '</div>' : '') +
+      acts + '</div>' +
+      '<div style="margin-top:12px">' + reportHtml(s) + '</div>' +
+      '<div style="margin-top:16px">' + acts.replace(/id="(pr|cp|dl)"/g, 'id="$1b"') + homeBtn() + '</div>';
+    bindHeader();
+    var on = function (id, fn) { [id, id + 'b'].forEach(function (x) { var b = document.getElementById(x); if (b) b.addEventListener('click', fn); }); };
+    on('pr', function () { window.print(); });
+    on('cp', function () { pendingDraft = draftFromSim(s, true); go('#/new'); toast('複製しました。内容を直して保存してください'); });
+    var deleting = false;
+    on('dl', function () {
+      if (deleting) return;
+      if (!confirm('「' + s.customer_name + ' 様」のシミュレーションを削除します。よろしいですか?')) return;
+      deleting = true;
+      ['dl', 'dlb'].forEach(function (x) { var b = document.getElementById(x); if (b) b.disabled = true; });
+      api.del(s.id).then(function () { toast('削除しました'); go('#/'); })
+        .catch(function (e) {
+          deleting = false;
+          ['dl', 'dlb'].forEach(function (x) { var b = document.getElementById(x); if (b) b.disabled = false; });
+          onError(e, '削除できませんでした');
+        });
+    });
+  }
+
+  // =====================================================================
+  // ルーティング(#/ 一覧、#/new 新規・複製、#/s/<id> 結果、#/s/<id>/edit 修正)
+  // =====================================================================
+  function route() {
+    if (mode !== 'owner') {
+      if (!token) { mode = null; viewLogin(); return; }
+      mode = 'agency';
+    }
+    var h = location.hash, m;
+    if (h === '#/new') viewNew();
+    else if ((m = /^#\/s\/([0-9a-f-]{36})\/edit$/i.exec(h))) viewEdit(m[1]);
+    else if ((m = /^#\/s\/([0-9a-f-]{36})$/i.exec(h))) viewSim(m[1]);
+    else viewList();
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', function () { if (mode) route(); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && mode) route(); });
+
+  function boot() {
+    if (!hasOwnerSessionHint()) { route(); return; }
+    app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    loadSb().then(function (c) { return c.auth.getSession(); }).then(function (r) {
+      if (!r || !r.data || !r.data.session) return false;
+      return checkOwner();
+    }).then(function (ok) { if (ok) mode = 'owner'; route(); }, function () { route(); });
+  }
+  boot();
+})();
+</script>
+</body>
+</html>

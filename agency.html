@@ -20,14 +20,14 @@
 <script>
 (function () {
   'use strict';
-  // 代理店ページ(ホーム → 商談登録・一覧 / 案件登録 / シミュレーション / 施工写真)
+  // 代理店ページ(ホーム → 商談登録・一覧 / 案件登録 / シミュレーション(sim.html) / 施工写真)
   //   ログインは代理店ごとのID・パスワード(管理画面の代理店タブで発行)。代理店と施工店は同じIDの枠で、
   //   使える画面は管理画面で付けた権限で決まる(代理店権限 can_sell = 商談・案件登録 / 施工店権限 can_install = 施工写真)。
   //   データは kj_agency_* 関数だけを通る(DB側でも毎回、トークンと権限を確かめる。migrations/005・007)。
   // オーナーモード: admin.html・home.html と同じオーナーアカウント(Supabase Auth)でログインし、kj_admin_* 関数で
   //   全商談・申込情報を扱う。ホームでは全カードと管理画面へのリンクを出す。施工写真は index.html(オーナーモード)を開く。
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
-  var SIM_URL = 'https://solar-battery-simulator.vercel.app/company-login';
+  var SIM_URL = 'sim.html'; // 自社版シミュレーション(同じログインを使う。migrations/009)
   var MAX_BILLS = 3;
   var app = document.getElementById('app');
   var dlg = document.getElementById('dlg');
@@ -360,7 +360,8 @@
         cards.push({ href: '#/switch', t: '案件登録', d: '成約した商談の申込情報(電力切替)を入力して提出します。お客様名・住所・電話・台数・価格は商談から自動で入ります。',
           b: owner ? [] : [badge('申込情報の未入力', h.won_unfiled)] });
       }
-      cards.push({ href: SIM_URL, ext: true, t: 'シミュレーション', d: '蓄電池の導入効果のシミュレーション(別のタブで開きます)' });
+      cards.push({ href: SIM_URL, t: 'シミュレーション', d: T('お客様の電気料金から、蓄電池の導入による削減額と回収年数を試算し、提案書(印刷・PDF)を作ります。作ったものは貴社だけが見られます。',
+        'すべての代理店のシミュレーションの閲覧と、オーナーの試算・削減率の設定') });
       if (inst) {
         cards.push({ href: owner ? 'index.html' : '#/photos', t: '施工写真', d: T('担当する施工案件の写真を、項目ごとに撮影して送ります。', 'すべての現場の施工写真(施工管理の写真ページを開きます)'),
           b: owner ? [] : [badge('施工中の案件', h.install_projects, 'none'), badge('写真が足りない案件', h.install_missing)] });
