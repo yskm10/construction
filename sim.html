@@ -26,6 +26,20 @@
 .mgrid input { min-height: 44px; padding: 8px 10px; min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .mgrid input.est { background: #f1eee6; border-style: dashed; color: var(--ink-soft); }
 .mgrid input[readonly] { background: #f6f4ef; }
+.mgrid input::placeholder { color: #8a8f9c; opacity: 1; }
+.mgrid .mm small.e { color: var(--ink-soft); font-weight: 600; }
+.mgrid .mv { text-align: right; font-variant-numeric: tabular-nums; padding: 4px 2px; border-bottom: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
+.mgrid .mv.e { color: var(--ink-soft); }
+/* 入力のしかたの切り替え(2択。360px でも折り返して収まるよう、横スクロールのタブは使わない) */
+.seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 4px 0 10px; }
+.seg button { min-height: 52px; padding: 8px 10px; font: inherit; font-weight: 800; line-height: 1.3; text-align: center; background: #fff; color: var(--ink-soft); border: 2px solid var(--line); border-radius: 10px; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.seg button small { display: block; font-size: 12px; font-weight: 600; }
+.seg button[aria-pressed=true] { color: var(--ink); border-color: var(--accent); background: var(--accent-soft); }
+.msum { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.msum .chip { font-size: 13px; padding: 4px 10px; }
+.rp-src { font-size: 13px; margin: 0 0 6px; color: var(--ink-soft); overflow-wrap: anywhere; }
+.rp-src b { color: var(--ink); }
+.print-only { display: none; }
 /* 提案書(A4風) */
 .report { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 12px; box-shadow: var(--shadow); min-width: 0; }
 @media (min-width: 560px) { .report { padding: 24px 22px; } }
@@ -45,7 +59,7 @@
 .chart { margin-top: 4px; }
 .chart .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--ink-soft); margin-bottom: 6px; }
 .chart .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
-.chart .crow { display: grid; grid-template-columns: 2.6em minmax(0, 1fr); align-items: center; gap: 6px; padding: 2px 0; }
+.chart .crow { display: grid; grid-template-columns: 3em minmax(0, 1fr); align-items: center; gap: 6px; padding: 2px 0; }
 .chart .crow > span { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .chart .bars { display: grid; gap: 2px; min-width: 0; }
 .chart .bars i { display: block; height: 9px; border-radius: 0 4px 4px 0; min-width: 2px; }
@@ -77,20 +91,51 @@
 .rp-notes li + li { margin-top: 3px; }
 .rp-foot { margin-top: 14px; font-size: 12px; color: var(--ink-soft); text-align: right; overflow-wrap: anywhere; }
 .chart, .c-before, .c-after, .rp-kpi.hl { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+/* 印刷(A4 2枚):
+   1枚目 = 表題・初年度の結果・上昇率別の回収年数(印刷用の複製 .print-only)・月別の棒グラフ
+   2枚目 = 月別の表・試算の条件・ご注意(.rp-page2 の前で改ページ)
+   画面の並び・見た目は変えない(画面用の上昇率の欄は .screen-only で印刷から外す) */
 @media print {
-  @page { size: A4; margin: 12mm; }
-  body { background: #fff; font-size: 12px; }
+  @page { size: A4; margin: 10mm 11mm; }
+  body { background: #fff; font-size: 11px; }
   .wrap { max-width: none; padding: 0; }
   .no-print, .toast, dialog { display: none !important; }
-  .report { border: none; box-shadow: none; padding: 0; }
-  .report h3 { margin-top: 14px; font-size: 14px; }
-  .rp-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .scen { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .scen dl { font-size: 12px; }
-  .scen dd.pb { font-size: 15px; }
+  .print-only { display: block; }
+  .screen-only { display: none !important; }
+  .sim-out { margin-top: 0 !important; }
+  .report { border: none; box-shadow: none; padding: 0; font-size: 11px; line-height: 1.45; }
+  .report h3 { margin: 10px 0 5px; font-size: 13px; border-left-width: 4px; }
+  .rp-head { padding-bottom: 6px; }
+  .rp-title { font-size: 12px; }
+  .rp-cust { font-size: 19px; margin-top: 2px; }
+  .rp-meta { font-size: 11px; }
+  .rp-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .rp-kpi { padding: 6px 8px; }
+  .rp-kpi span { font-size: 11px; }
   .rp-kpi b { font-size: 15px; }
-  .tblwrap { overflow: visible; }
-  .report section, .scen > div, .rp-kpi { break-inside: avoid; }
+  .scen { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .scen > div { padding: 6px 8px; }
+  .scen .sh { font-size: 12px; margin-bottom: 2px; }
+  .scen dl { font-size: 11px; gap: 1px 6px; }
+  .scen dd.pb { font-size: 14px; }
+  .chart .legend { font-size: 11px; margin-bottom: 3px; }
+  .chart .crow { padding: 1px 0; }
+  .chart .crow > span { font-size: 11px; }
+  .chart .bars i { height: 7px; }
+  .chart .scale { font-size: 10px; }
+  .rp-src { font-size: 11px; margin-bottom: 4px; }
+  .report .small { font-size: 10px; }
+  .rp-page2 { break-before: page; page-break-before: always; }
+  .rp-page2 > h3:first-child { margin-top: 0; }
+  .tblwrap { overflow: visible; margin-top: 4px; }
+  .mtbl { min-width: 0; font-size: 11px; }
+  .mtbl th { font-size: 10px; }
+  .mtbl th, .mtbl td { padding: 3px 4px; }
+  .rp-cond { font-size: 11px; gap: 1px 12px; }
+  .rp-notes { font-size: 10.5px; }
+  .rp-notes li + li { margin-top: 2px; }
+  .rp-foot { margin-top: 8px; font-size: 10px; }
+  .report section, .scen > div, .rp-kpi, .chart, .tblwrap { break-inside: avoid; }
 }
 </style>
 </head>
@@ -111,14 +156,39 @@
   //   保存時はサーバーが設定の導入後単価・上昇率で計算し直して保存する(画面の計算結果は使わない)。
   //   この画面の calc() は保存前の「試算する」の表示用。式は kouji.sim_calc_unit と同じにしておくこと。
   //   009 の削減率方式で保存した分(unit_price_snapshot が null)は、保存した結果のまま表示する。
+  //   電気料金・使用量の入れ方は「1か月分から推計」「月ごとに入力」の2通り(buildMonths)。月別の各月に
+  //   est(推計か)・fill(補った側)・season(推計に使った季節指数のエリア)を持たせる。fill・season は migrations/011 で保存されるようになった。
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
   var AREAS = ['北海道', '東北', '東京', '中部', '北陸', '関西', '中国', '四国', '九州'];
   var CAPS = [10, 15, 20, 30, 40, 50, 60];
   var PLANS = ['GL', 'GH'];
   var DEFAULT_PRICE = 2000000;
-  // 季節指数(1月→12月)。一般的な家庭の電気使用量の季節変動(冬の暖房・夏の冷房で多く、春・秋に少ない)を
-  // 目安として置いた定数。実測データではない。基準月の値 × (その月の指数 ÷ 基準月の指数) で他の月を推計する
-  var SEASON = [1.25, 1.30, 1.15, 0.95, 0.80, 0.80, 0.95, 1.15, 1.05, 0.85, 0.85, 1.10];
+  // 季節指数(エリア別・1月→12月の順)。月ごとの電気料金・使用量の比率(料金と使用量に同じ指数を使う)。
+  //   関西: メーカー版の画面で確認済み(2026-12-22 森さん。4月0.5 5月0.55 6月0.65 7月0.9 8月1.0 9月0.85
+  //         10月0.55 11月0.6 12月0.75 1月0.75 2月0.7 3月0.55)。
+  //   他のエリア: 確認中。SEASON_BY_AREA に無いエリアは関西の値で代用する(提案書の注記にも「代用」と出す)。
+  //   確認できたら SEASON_BY_AREA['東京'] = [1月, 2月, …, 12月]; のように足すだけでよい(他は直さなくてよい)。
+  // 推計: 入力した月(実績)ごとに 値 ÷ その月の指数 を出して平均し、× 推計する月の指数。
+  //       1か月だけ入力したときは 入力値 × (その月の指数 ÷ 入力した月の指数) と同じ。
+  var SEASON_BY_AREA = {
+    '北海道': [1.25, 1.2, 0.55, 0.45, 0.45, 0.55, 0.65, 0.7, 0.6, 0.5, 0.7, 1.2],
+    '東北': [1.15, 1.1, 0.6, 0.5, 0.5, 0.6, 0.7, 0.75, 0.7, 0.55, 0.65, 1.1],
+    '東京': [0.75, 0.7, 0.55, 0.5, 0.55, 0.65, 0.9, 1.0, 0.85, 0.55, 0.6, 0.75],
+    '中部': [0.75, 0.7, 0.55, 0.5, 0.55, 0.65, 0.9, 1.0, 0.85, 0.55, 0.6, 0.75],
+    '北陸': [1.15, 1.1, 0.6, 0.5, 0.5, 0.55, 0.75, 0.8, 0.7, 0.55, 0.65, 1.1],
+    '関西': [0.75, 0.7, 0.55, 0.5, 0.55, 0.65, 0.9, 1.0, 0.85, 0.55, 0.6, 0.75],
+    '中国': [1.05, 1.0, 0.6, 0.55, 0.55, 0.6, 0.8, 0.9, 0.8, 0.65, 0.7, 1.05],
+    '四国': [1.0, 0.95, 0.6, 0.55, 0.6, 0.65, 0.9, 1.0, 0.85, 0.65, 0.7, 1.0],
+    '九州': [1.0, 0.95, 0.6, 0.6, 0.65, 0.7, 0.95, 1.0, 0.95, 0.65, 0.7, 1.0]
+  };
+  var SEASON_FALLBACK_AREA = '関西';
+  function seasonOf(area) {
+    if (SEASON_BY_AREA[area]) return { area: area, idx: SEASON_BY_AREA[area], confirmed: true };
+    return { area: SEASON_FALLBACK_AREA, idx: SEASON_BY_AREA[SEASON_FALLBACK_AREA], confirmed: false };
+  }
+  // 表示・入力の月の順(4月→3月)。保存は従来どおり m=1〜12
+  var FY = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3];
+  function fyCmp(a, b) { return FY.indexOf(Number(a.m)) - FY.indexOf(Number(b.m)); }
   var WARRANTY_YEARS = 15;
   // 使用量が無い月の逆算に使う導入前単価(円/kWh。メーカー版の前提。kouji.sim_calc_unit の c_before と同じ)
   var UNIT_PRICE_BEFORE = 44.25;
@@ -395,11 +465,48 @@
     list = list || [];
     return list.filter(function (x) { return Math.abs(Number(x.rate) - 0.03) < 1e-9; })[0] || list[Math.floor((list.length - 1) / 2)] || null;
   }
-  function estimate(baseMonth, baseVal, m, digits) {
-    if (baseVal == null || isNaN(baseVal)) return null;
-    var v = baseVal * SEASON[m - 1] / SEASON[baseMonth - 1];
-    var f = Math.pow(10, digits || 0);
-    return Math.round(v * f) / f;
+  // 12か月分を作る。inputs = 明細から入力した月 [{m, fee|null, kwh|null}](料金か使用量の少なくとも片方がある)
+  //   入力した月 = 実績(est:false)。片方だけの月は、もう片方を単価で補う(fill:'fee'|'kwh')。
+  //     単価 = 料金と使用量の両方を入れた月の 料金の合計 ÷ 使用量の合計。そういう月が無ければ 44.25円/kWh。
+  //   入力していない月 = 推計(est:true, season: 使った季節指数のエリア)。
+  //   monthly の各月: {m, fee, kwh, est, fill?, season?}。fill・season は migrations/011 以降のサーバーで保存される
+  //   (011 の前のサーバーは m・fee・kwh・est だけ残す。計算は fee・kwh しか使わないので結果は同じ)。
+  function buildMonths(inputs, area) {
+    var se = seasonOf(area);
+    var sf = 0, sk = 0;
+    inputs.forEach(function (x) { if (x.fee != null && x.kwh != null && x.kwh > 0) { sf += x.fee; sk += x.kwh; } });
+    var unit = sk > 0 && sf > 0 ? sf / sk : UNIT_PRICE_BEFORE;
+    var byM = {}, kf = 0, kk = 0, nFill = 0;
+    inputs.forEach(function (x) {
+      var o = { m: x.m, fee: x.fee, kwh: x.kwh, est: false };
+      if (o.fee == null) { o.fee = Math.round(o.kwh * unit); o.fill = 'fee'; nFill++; }
+      else if (o.kwh == null) { o.kwh = Math.round(o.fee / unit * 10) / 10; o.fill = 'kwh'; nFill++; }
+      byM[x.m] = o;
+      kf += o.fee / se.idx[x.m - 1]; kk += o.kwh / se.idx[x.m - 1];
+    });
+    var n = inputs.length, months = [];
+    for (var m = 1; m <= 12; m++) {
+      if (byM[m]) { months.push(byM[m]); continue; }
+      var ix = se.idx[m - 1];
+      months.push({ m: m, fee: n ? Math.round(kf / n * ix) : null, kwh: n ? Math.round(kk / n * ix * 10) / 10 : null, est: true, season: se.area });
+    }
+    return { months: months, unit: unit, unitFromBill: sk > 0 && sf > 0, nInput: n, nFill: nFill, season: se };
+  }
+  // 保存済みの monthly から入力した月(実績)を読み戻す。補った側(fill)は「入力なし」に戻す
+  function inputsFromMonthly(monthly) {
+    return (monthly || []).filter(function (x) { return x && !x.est && Number(x.m) >= 1 && Number(x.m) <= 12; }).map(function (x) {
+      var fee = x.fee == null || x.fill === 'fee' ? null : Number(x.fee);
+      var kwh = x.kwh == null || x.fill === 'kwh' ? null : Number(x.kwh);
+      return { m: Number(x.m), fee: fee, kwh: kwh };
+    }).filter(function (x) { return x.fee != null || x.kwh != null; }).sort(fyCmp);
+  }
+  // 入力のしかた: 入力した月が基準月の1か月だけなら「1か月分から推計」、それ以外は「月ごとに入力」(保存形式に持たず、月の印から決める)
+  function inputModeOf(inputs, baseMonth) {
+    return inputs.length > 1 || (inputs.length === 1 && inputs[0].m !== Number(baseMonth)) ? 'each' : 'auto';
+  }
+  function monthList(ms) {
+    ms = ms.slice().sort(function (a, b) { return FY.indexOf(a) - FY.indexOf(b); });
+    return ms.join('・') + '月';
   }
 
   // =====================================================================
@@ -522,7 +629,7 @@
       customer_name: asCopy ? String(s.customer_name || '').slice(0, 96) + '(複製)' : s.customer_name,
       area: s.area, contract_capacity: s.contract_capacity, plan: s.plan, units: s.units,
       purchase_price: s.purchase_price, base_month: s.base_month, base_fee: s.base_fee, base_kwh: s.base_kwh,
-      monthly: (s.monthly || []).map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: !!x.est }; }), note: s.note || ''
+      monthly: (s.monthly || []).map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: !!x.est, fill: x.fill || null }; }), note: s.note || ''
     };
     return d;
   }
@@ -552,15 +659,21 @@
   function opt(v, label, cur) { return '<option value="' + esc(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + esc(label) + '</option>'; }
 
   function renderForm(d) {
-    var st = {
-      months: [], baseMonth: Number(d.base_month) || 1,
-      baseFee: d.base_fee == null ? null : Number(d.base_fee), baseKwh: d.base_kwh == null ? null : Number(d.base_kwh)
-    };
-    for (var m = 1; m <= 12; m++) {
-      var x = (d.monthly || []).filter(function (y) { return Number(y.m) === m; })[0];
-      st.months.push(x ? { m: m, fee: x.fee == null ? null : Number(x.fee), kwh: x.kwh == null ? null : Number(x.kwh), est: !!x.est }
-        : { m: m, fee: null, kwh: null, est: true });
+    // 電気料金・使用量の入力の状態
+    //   mode 'auto' = 1か月分から推計(対象月の料金か使用量を入れると、12か月分を季節指数で推計)
+    //   mode 'each' = 月ごとに入力(明細のある月だけ入れる。入れた月は実績、空欄の月は推計)
+    //   両方の入力は切り替えても残す(保存するのは今選んでいる方)
+    var loaded = inputsFromMonthly(d.monthly);
+    var bm0 = Number(d.base_month) || 1;
+    var st = { mode: inputModeOf(loaded, bm0), auto: { m: bm0, fee: null, kwh: null }, each: {}, built: null };
+    for (var m = 1; m <= 12; m++) st.each[m] = { fee: null, kwh: null, feeBad: false, kwhBad: false };
+    if (st.mode === 'auto') {
+      if (loaded.length) { st.auto.fee = loaded[0].fee; st.auto.kwh = loaded[0].kwh; }
+      else if (d.base_fee != null) { st.auto.fee = Number(d.base_fee); st.auto.kwh = d.base_kwh == null ? null : Number(d.base_kwh); }
+    } else {
+      loaded.forEach(function (x) { st.each[x.m].fee = x.fee; st.each[x.m].kwh = x.kwh; });
     }
+    var fmtKwh = function (v) { return v == null ? '' : String(v); };
     var s = settings || {};
     var title = d.copy ? 'シミュレーションの複製' : (d.isNew ? '新しいシミュレーション' : 'シミュレーションの修正');
     app.innerHTML = header() + '<div class="no-print">' + homeBtn() +
@@ -579,98 +692,141 @@
       '</div>' +
       '<label class="field"><span>購入価格(円・合計) *</span><input name="purchase_price" type="text" inputmode="numeric" maxlength="14" autocomplete="off" value="' + esc(d.purchase_price == null ? '' : num(d.purchase_price)) + '">' +
       '<span class="hint" id="pp_hint"></span></label>' +
-      '<h2 style="margin-top:12px">電気料金(基準月)</h2>' +
-      '<p class="small muted" style="margin-top:0">お客様の明細から、1か月分の電気料金と使用量を入れてください。他の月は季節の変動の目安から推計します(下の月別で直せます)。' +
-      '導入後の料金は使用量から計算するため、使用量もできるだけ入れてください(使用量が無い月は 料金 ÷ ' + UNIT_PRICE_BEFORE + '円/kWh で使用量を見積もります)。</p>' +
+      '<h2 style="margin-top:12px">電気料金・使用量</h2>' +
+      '<div class="seg" role="group" aria-label="電気料金・使用量の入れ方">' +
+      '<button type="button" data-mode="auto">1か月分から推計<small>明細が1か月分のとき</small></button>' +
+      '<button type="button" data-mode="each">月ごとに入力<small>明細が複数月あるとき</small></button></div>' +
+
+      '<div id="pane_auto">' +
+      '<p class="small muted" style="margin-top:0">明細1か月分の<b>電気料金か使用量のどちらか</b>を入れると、エリアの季節指数で12か月分を推計します(両方分かれば両方入れてください)。</p>' +
       '<div class="grid2">' +
-      '<label class="field"><span>基準月 *</span><select name="base_month">' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(function (m) { return opt(m, m + '月', st.baseMonth); }).join('') + '</select></label>' +
-      '<label class="field"><span>基準月の電気料金(円) *</span><input name="base_fee" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="例: 20,000" value="' + esc(st.baseFee == null ? '' : num(st.baseFee)) + '"></label>' +
-      '<label class="field"><span>基準月の使用量(kWh)</span><input name="base_kwh" type="text" inputmode="decimal" maxlength="9" autocomplete="off" placeholder="例: 450" value="' + esc(st.baseKwh == null ? '' : st.baseKwh) + '"></label>' +
+      '<label class="field"><span>対象月 *</span><select name="base_month">' + FY.map(function (m) { return opt(m, m + '月', st.auto.m); }).join('') + '</select></label>' +
+      '<label class="field"><span>電気料金(円)</span><input name="base_fee" type="text" inputmode="numeric" maxlength="12" autocomplete="off" placeholder="例: 20,000" value="' + esc(st.auto.fee == null ? '' : num(st.auto.fee)) + '"></label>' +
+      '<label class="field"><span>使用量(kWh)</span><input name="base_kwh" type="text" inputmode="decimal" maxlength="9" autocomplete="off" placeholder="例: 450" value="' + esc(fmtKwh(st.auto.kwh)) + '"></label>' +
       '</div>' +
-      '<details id="mdet" class="log"' + (d.isNew && !d.monthly ? '' : ' open') + '><summary>月別の電気料金・使用量(12か月)を確認・修正する</summary>' +
-      '<p class="small muted">点線の枠は推計値です。明細などで分かる月は上書きしてください(上書きした月は推計し直しません)。基準月の行は上の入力と同じです。</p>' +
+      '<details id="adet" class="log"><summary>推計した12か月分を見る</summary><div class="mgrid" id="agrid" style="margin-top:8px"></div></details>' +
+      '</div>' +
+
+      '<div id="pane_each">' +
+      '<p class="small muted" style="margin-top:0">明細のある月だけ入れてください(1か月〜12か月)。入れた月は<b>実績</b>として計算に使い、空欄の月は<b>推計</b>で埋めます。' +
+      '料金か使用量の片方だけの月は、もう片方を単価(料金 ÷ 使用量。分からなければ ' + UNIT_PRICE_BEFORE + '円/kWh)で補います。「≈」は推計・補った値です(入力はされていません)。</p>' +
       '<div class="mgrid" id="mgrid"></div>' +
-      '<div class="acts"><button class="btn small ghost" id="reest" type="button">すべて推計値に戻す</button></div></details>' +
+      '<div class="acts"><button class="btn small ghost" id="clr" type="button">月ごとの入力をすべて消す</button></div>' +
+      '</div>' +
+      '<div class="msum" id="msum" aria-live="polite"></div><p class="hint" id="mnote" style="margin-top:0"></p>' +
       '<label class="field" style="margin-top:12px"><span>メモ(任意・提案書には出ません)</span><textarea name="note" rows="2" maxlength="1000">' + esc(d.note) + '</textarea></label>' +
       '<div class="acts"><button class="btn" id="pv" type="button">試算する(保存しない)</button><button class="btn primary" id="sv" type="submit">保存する</button></div>' +
       '</form>' +
       (d.isNew ? '' : '<div class="acts"><a class="btn ghost" href="#/s/' + esc(d.id) + '">修正をやめる</a></div>') +
       '</div>' +
-      '<div id="preview" style="margin-top:20px"></div>' +
-      '<div style="margin-top:20px">' + homeBtn() + '</div>';
+      '<div id="preview" class="sim-out" style="margin-top:20px"></div>' +
+      '<div class="no-print" style="margin-top:20px">' + homeBtn() + '</div>';
     bindHeader();
 
     var f = document.getElementById('sf');
     var grid = document.getElementById('mgrid');
 
-    function drawGrid() {
-      grid.innerHTML = '<div class="mh">月</div><div class="mh">料金(円)</div><div class="mh">使用量(kWh)</div>' + st.months.map(function (x) {
-        var base = x.m === st.baseMonth;
-        var cls = !base && x.est ? ' class="est"' : '';
-        return '<div class="mm">' + x.m + '月' + (base ? '<small>基準月</small>' : '') + '</div>' +
-          '<input data-m="' + x.m + '" data-k="fee" type="text" inputmode="numeric" maxlength="10" aria-label="' + x.m + '月の電気料金(円)"' + cls + (base ? ' readonly' : '') +
-          ' value="' + (x.fee == null ? '' : num(x.fee)) + '">' +
-          '<input data-m="' + x.m + '" data-k="kwh" type="text" inputmode="decimal" maxlength="8" aria-label="' + x.m + '月の使用量(kWh)"' + cls + (base ? ' readonly' : '') +
-          ' value="' + (x.kwh == null ? '' : x.kwh) + '">';
+    function drawEach() {
+      grid.innerHTML = '<div class="mh">月</div><div class="mh">料金(円)</div><div class="mh">使用量(kWh)</div>' + FY.map(function (m) {
+        var e = st.each[m];
+        return '<div class="mm" data-mm="' + m + '">' + m + '月<small></small></div>' +
+          '<input data-m="' + m + '" data-k="fee" type="text" inputmode="numeric" maxlength="10" autocomplete="off" aria-label="' + m + '月の電気料金(円)" value="' + (e.fee == null ? '' : num(e.fee)) + '">' +
+          '<input data-m="' + m + '" data-k="kwh" type="text" inputmode="decimal" maxlength="8" autocomplete="off" aria-label="' + m + '月の使用量(kWh)" value="' + esc(fmtKwh(e.kwh)) + '">';
       }).join('');
     }
-    // 基準月の値と推計の月を計算し直す(上書きした月はそのまま)
-    function reestimate() {
-      st.months.forEach(function (x) {
-        if (x.m === st.baseMonth) { x.fee = st.baseFee; x.kwh = st.baseKwh; x.est = false; return; }
-        if (!x.est) return;
-        x.fee = estimate(st.baseMonth, st.baseFee, x.m, 0);
-        x.kwh = estimate(st.baseMonth, st.baseKwh, x.m, 1);
-      });
+    function inputsNow() {
+      if (st.mode === 'auto') {
+        var a = st.auto;
+        return a.fee != null || a.kwh != null ? [{ m: a.m, fee: a.fee, kwh: a.kwh }] : [];
+      }
+      return FY.filter(function (m) { return st.each[m].fee != null || st.each[m].kwh != null; })
+        .map(function (m) { return { m: m, fee: st.each[m].fee, kwh: st.each[m].kwh }; });
     }
-    function refreshGridValues() {
-      Array.prototype.forEach.call(grid.querySelectorAll('input[data-m]'), function (i) {
-        var x = st.months[Number(i.getAttribute('data-m')) - 1];
-        if (x.m !== st.baseMonth && !x.est) return;
-        var v = x[i.getAttribute('data-k')];
-        i.value = v == null ? '' : (i.getAttribute('data-k') === 'fee' ? num(v) : v);
-      });
-    }
-    function readBase() {
-      var bf = parseYen(f.elements.base_fee.value), bk = parseNum(f.elements.base_kwh.value);
-      st.baseFee = bf == null ? null : bf;
-      st.baseKwh = bk == null || isNaN(bk) ? null : Math.round(bk * 10) / 10;
+    // 計算し直して、推計値・月数の表示だけを書き換える(入力欄は作り直さない=入力中のフォーカスを保つ)
+    function refresh() {
+      var area = f.elements.area.value;
+      var b = st.built = buildMonths(inputsNow(), area);
+      Array.prototype.forEach.call(f.querySelectorAll('.seg button'), function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-mode') === st.mode)); });
+      document.getElementById('pane_auto').hidden = st.mode !== 'auto';
+      document.getElementById('pane_each').hidden = st.mode !== 'each';
+      if (st.mode === 'each') {
+        Array.prototype.forEach.call(grid.querySelectorAll('input[data-m]'), function (i) {
+          var mo = b.months[Number(i.getAttribute('data-m')) - 1], k = i.getAttribute('data-k'), v = mo[k];
+          i.placeholder = (mo.est || mo.fill === k) && v != null ? '≈' + num(v) : '';
+          i.classList.toggle('est', !!mo.est);
+        });
+        Array.prototype.forEach.call(grid.querySelectorAll('.mm[data-mm]'), function (x) {
+          var mo = b.months[Number(x.getAttribute('data-mm')) - 1], sm = x.querySelector('small');
+          sm.textContent = mo.est ? (b.nInput ? '推計' : '') : (mo.fill ? '入力・補' : '入力');
+          sm.className = mo.est ? 'e' : '';
+        });
+      } else {
+        document.getElementById('agrid').innerHTML = '<div class="mh">月</div><div class="mh">料金(円)</div><div class="mh">使用量(kWh)</div>' +
+          FY.map(function (m) {
+            var mo = b.months[m - 1], c = mo.est ? ' e' : '';
+            var fv = mo.fee == null ? '—' : (mo.fill === 'fee' ? '(' + num(mo.fee) + ')' : num(mo.fee));
+            var kv = mo.kwh == null ? '—' : (mo.fill === 'kwh' ? '(' + num(mo.kwh) + ')' : num(mo.kwh));
+            return '<div class="mm">' + m + '月<small' + (mo.est ? ' class="e">推計' : '>入力') + '</small></div><div class="mv' + c + '">' + fv + '</div><div class="mv' + c + '">' + kv + '</div>';
+          }).join('');
+      }
+      document.getElementById('msum').innerHTML = b.nInput
+        ? '<span class="chip accent">入力(実績) ' + b.nInput + 'か月</span><span class="chip">推計 ' + (12 - b.nInput) + 'か月</span>' +
+          (b.nFill ? '<span class="chip warn">片方を補った月 ' + b.nFill + 'か月</span>' : '')
+        : '<span class="chip">まだ入力がありません</span>';
+      var se = b.season, notes = [];
+      if (!area) notes.push('エリアを選ぶまでは' + se.area + 'エリアの季節指数で推計しています。');
+      else if (se.confirmed) notes.push('推計には' + se.area + 'エリアの季節指数を使います。');
+      else notes.push(area + 'エリアの季節指数は確認中のため、' + se.area + 'エリアの値で代用して推計します(提案書にも注記します)。');
+      if (b.nFill) notes.push('片方だけの月は 単価 ' + unitTxt(b.unit) + (b.unitFromBill ? '(料金と使用量の両方を入れた月の 料金 ÷ 使用量)' : '(料金と使用量の両方がある月が無いため、標準の単価)') + ' で補っています。');
+      document.getElementById('mnote').textContent = notes.join('');
     }
     function ppHint() {
       var v = parseYen(f.elements.purchase_price.value);
       document.getElementById('pp_hint').textContent = v != null && v > 0 ? '= ' + man(v) + '(初期値は200万円)' : '例: 2,000,000(200万 と入れても計算します)';
     }
-    // 保存済み・複製のデータで月別が無い(古い形)ときは推計で埋める
-    if (!d.monthly || !d.monthly.length) { st.months.forEach(function (x) { x.est = true; }); }
-    reestimate(); drawGrid(); ppHint();
+    // 入力欄の文字 → 値。空欄は null、読めなければ bad
+    function readFee(v) { var raw = String(v || '').trim(); var x = parseYen(raw); return { v: x, bad: raw !== '' && x == null }; }
+    function readKwh(v) { var x = parseNum(v); return { v: x == null || isNaN(x) ? null : Math.round(x * 10) / 10, bad: x != null && isNaN(x) }; }
+    function readAuto() {
+      var a = readFee(f.elements.base_fee.value), k = readKwh(f.elements.base_kwh.value);
+      st.auto.m = Number(f.elements.base_month.value);
+      st.auto.fee = a.v; st.auto.feeBad = a.bad; st.auto.kwh = k.v; st.auto.kwhBad = k.bad;
+    }
+    drawEach(); refresh(); ppHint();
 
     f.elements.purchase_price.addEventListener('input', ppHint);
-    f.elements.base_month.addEventListener('change', function () {
-      var old = st.baseMonth;
-      st.baseMonth = Number(f.elements.base_month.value);
-      // 元の基準月の行は推計の月に戻す
-      if (old !== st.baseMonth) st.months[old - 1].est = true;
-      readBase(); reestimate(); drawGrid();
-    });
-    ['base_fee', 'base_kwh'].forEach(function (n) {
-      f.elements[n].addEventListener('input', function () { readBase(); reestimate(); refreshGridValues(); });
-    });
+    f.elements.area.addEventListener('change', refresh);
+    f.elements.base_month.addEventListener('change', function () { readAuto(); refresh(); });
+    ['base_fee', 'base_kwh'].forEach(function (n) { f.elements[n].addEventListener('input', function () { readAuto(); refresh(); }); });
     grid.addEventListener('input', function (ev) {
       var i = ev.target; if (!i.hasAttribute('data-m')) return;
-      var x = st.months[Number(i.getAttribute('data-m')) - 1];
-      if (x.m === st.baseMonth) return;
-      var k = i.getAttribute('data-k');
-      if (x.est) {
-        // 最初に手で直した時点で、その月は料金・使用量とも「入力した値」に(もう片方は今の推計値のまま固定)
-        x.est = false;
-        Array.prototype.forEach.call(grid.querySelectorAll('input[data-m="' + x.m + '"]'), function (y) { y.classList.remove('est'); });
-      }
-      if (k === 'fee') { var v = parseYen(i.value); x.fee = v; }
-      else { var w = parseNum(i.value); x.kwh = w == null || isNaN(w) ? null : Math.round(w * 10) / 10; x.kwhBad = w != null && isNaN(w); }
+      var e = st.each[Number(i.getAttribute('data-m'))];
+      if (i.getAttribute('data-k') === 'fee') { var a = readFee(i.value); e.fee = a.v; e.feeBad = a.bad; }
+      else { var k = readKwh(i.value); e.kwh = k.v; e.kwhBad = k.bad; }
+      refresh();
     });
-    document.getElementById('reest').addEventListener('click', function () {
-      st.months.forEach(function (x) { x.est = x.m !== st.baseMonth; x.kwhBad = false; });
-      readBase(); reestimate(); drawGrid();
+    Array.prototype.forEach.call(f.querySelectorAll('.seg button'), function (btn) {
+      btn.addEventListener('click', function () {
+        var to = btn.getAttribute('data-mode'); if (to === st.mode) return;
+        if (st.mode === 'auto') readAuto();
+        var hasEach = FY.some(function (m) { return st.each[m].fee != null || st.each[m].kwh != null; });
+        // 切り替え先が空なら、今の入力を写す(同じ明細を入れ直さなくてよいように)
+        if (to === 'each' && !hasEach && (st.auto.fee != null || st.auto.kwh != null)) {
+          st.each[st.auto.m].fee = st.auto.fee; st.each[st.auto.m].kwh = st.auto.kwh; drawEach();
+        } else if (to === 'auto' && st.auto.fee == null && st.auto.kwh == null && hasEach) {
+          var first = FY.filter(function (m) { return st.each[m].fee != null || st.each[m].kwh != null; })[0];
+          st.auto.m = first; st.auto.fee = st.each[first].fee; st.auto.kwh = st.each[first].kwh;
+          f.elements.base_month.value = String(first);
+          f.elements.base_fee.value = st.auto.fee == null ? '' : num(st.auto.fee);
+          f.elements.base_kwh.value = fmtKwh(st.auto.kwh);
+        }
+        st.mode = to; refresh();
+      });
+    });
+    document.getElementById('clr').addEventListener('click', function () {
+      if (!confirm('月ごとに入力した料金・使用量をすべて消します。よろしいですか?')) return;
+      FY.forEach(function (m) { st.each[m] = { fee: null, kwh: null, feeBad: false, kwhBad: false }; });
+      drawEach(); refresh();
     });
 
     // 商談の紐付け(任意)。候補が取れたときだけ出す
@@ -694,14 +850,41 @@
 
     // 入力を読んでチェック。だめならメッセージを出して null
     function collect() {
-      readBase();
+      if (st.mode === 'auto') readAuto();
+      refresh();
+      var b = st.built;
       var g = function (n) { return f.elements[n] ? String(f.elements[n].value).normalize('NFKC').trim() : ''; };
+      // 電気料金・使用量のチェック
+      var eerr = null;
+      if (st.mode === 'auto') {
+        var a = st.auto;
+        if (a.feeBad || (a.fee != null && a.fee > 9999999)) eerr = a.m + '月の電気料金を円で入力してください(例: 20,000)';
+        else if (a.kwhBad || (a.kwh != null && a.kwh > 99999)) eerr = a.m + '月の使用量は数字(kWh)で入力してください';
+        else if (a.fee == null && a.kwh == null) eerr = a.m + '月の電気料金か使用量を入力してください';
+      } else {
+        var badM = FY.filter(function (m) { var e = st.each[m]; return e.feeBad || e.kwhBad || (e.fee != null && e.fee > 9999999) || (e.kwh != null && e.kwh > 99999); })[0];
+        if (badM) eerr = badM + '月の電気料金(円)・使用量(kWh)を数字で入力してください';
+        else if (!b.nInput) eerr = '明細のある月の電気料金か使用量を、1か月以上入力してください';
+      }
+      if (!eerr) {
+        var over = b.months.filter(function (x) { return x.fee == null || x.fee > 9999999 || (x.kwh != null && x.kwh > 99999); })[0];
+        if (over) eerr = over.m + '月の' + (over.est ? '推計値' : '補った値') + 'が大きすぎます。入力した値をご確認ください';
+      }
+      // 基準月(サーバーの必須項目): 入力した月のうち 4月から数えて最初の、料金が1円以上の月
+      var base = b.months.filter(function (x) { return !x.est && x.fee >= 1; }).sort(fyCmp)[0];
+      if (!eerr && !base) eerr = '電気料金が1円以上の月を1か月以上入力してください';
       var p = {
         id: d.id, lead_id: f.elements.lead_id ? f.elements.lead_id.value || null : (d.lead_id || null),
         customer_name: f.elements.customer_name.value.trim(), area: g('area'), contract_capacity: g('contract_capacity'), plan: g('plan'),
         units: parseInt(g('units'), 10), purchase_price: parseYen(g('purchase_price')),
-        base_month: st.baseMonth, base_fee: st.baseFee, base_kwh: st.baseKwh, note: f.elements.note.value.trim(),
-        monthly: st.months.map(function (x) { return { m: x.m, fee: x.fee, kwh: x.kwh, est: x.m !== st.baseMonth && !!x.est }; })
+        base_month: base ? base.m : null, base_fee: base ? base.fee : null, base_kwh: base ? base.kwh : null, note: f.elements.note.value.trim(),
+        // 各月: est = 推計か(false = 明細の値=実績)。fill = 片方を補った側。season = 推計に使った季節指数のエリア
+        monthly: b.months.map(function (x) {
+          var o = { m: x.m, fee: x.fee, kwh: x.kwh, est: !!x.est };
+          if (x.fill) o.fill = x.fill;
+          if (x.est) o.season = x.season;
+          return o;
+        })
       };
       var err = null;
       if (!p.customer_name) err = 'お客様氏名を入力してください';
@@ -710,12 +893,7 @@
       else if (PLANS.indexOf(p.plan) < 0) err = 'プランを選んでください';
       else if (!(p.units >= 1 && p.units <= 99)) err = '台数は1〜99で入力してください';
       else if (p.purchase_price == null || p.purchase_price < 1 || p.purchase_price > 999999999) err = '購入価格を円で入力してください(例: 2,000,000)';
-      else if (p.base_fee == null || p.base_fee < 1 || p.base_fee > 9999999) err = '基準月の電気料金を円で入力してください(例: 20,000)';
-      else if (f.elements.base_kwh.value.trim() && (st.baseKwh == null || st.baseKwh > 99999)) err = '基準月の使用量は数字(kWh)で入力してください';
-      else {
-        var bad = st.months.filter(function (x) { return x.fee == null || x.fee > 9999999 || x.kwhBad || (x.kwh != null && x.kwh > 99999); })[0];
-        if (bad) { err = bad.m + '月の電気料金・使用量を数字で入力してください'; document.getElementById('mdet').open = true; }
-      }
+      else if (eerr) err = eerr;
       if (err) { toast(err, true); return null; }
       p.units = String(p.units);
       return p;
@@ -759,8 +937,14 @@
   // =====================================================================
   function reportHtml(v) {
     var r = v.result || {};
-    var months = r.months || [];
+    var months = (r.months || []).slice().sort(fyCmp);   // 表示は4月→3月
     var monthly = {}; (v.monthly || []).forEach(function (x) { monthly[x.m] = x; });
+    // 実績(明細の値)と推計の月数。fill = 片方を単価で補った側(011 以降の保存分と試算)
+    var mIn = (v.monthly || []).filter(function (x) { return !x.est; }).map(function (x) { return Number(x.m); });
+    var nIn = mIn.length, nEst = (v.monthly || []).length - nIn;
+    var hasFill = (v.monthly || []).some(function (x) { return !x.est && x.fill; });
+    // 推計に使った季節指数のエリア(011 以降の保存分と試算。それより前の保存分は記録が無い)
+    var seasonArea = ((v.monthly || []).filter(function (x) { return x.est && x.season; })[0] || {}).season || null;
     // 単価方式(010 以降)か、009 の削減率方式で保存した分か
     var unitMode = r.method === 'unit_price' || v.unit_price_snapshot != null;
     var unit = v.unit_price_snapshot != null ? v.unit_price_snapshot : r.unit_price_after;
@@ -777,9 +961,37 @@
     var kwhCell = function (x) {
       var k = kwhOf(x);
       if (k == null) return '—';
-      return unitMode && x.kwh_derived ? '(' + num(Math.round(k)) + ')' : num(k);
+      if (unitMode && x.kwh_derived) return '(' + num(Math.round(k)) + ')';
+      return monthly[x.m] && !monthly[x.m].est && monthly[x.m].fill === 'kwh' ? '(' + num(k) + ')' : num(k);
     };
+    var feeCell = function (x) { return monthly[x.m] && !monthly[x.m].est && monthly[x.m].fill === 'fee' ? '(' + num(x.before) + ')' : num(x.before); };
+    // 試算の条件に出す「電気料金の入力」
+    var bmx = monthly[v.base_month] || {};
+    var bfTxt = yen(v.base_fee), bkTxt = v.base_kwh != null ? num(v.base_kwh) + 'kWh' : '';
+    if (bmx.fill === 'fee') bfTxt = '(' + bfTxt + ')';
+    if (bmx.fill === 'kwh' && bkTxt) bkTxt = '(' + bkTxt + ')';
+    var srcTxt = nIn <= 1 && (!nIn || mIn[0] === Number(v.base_month))
+      ? esc(v.base_month) + '月の明細(' + bfTxt + (bkTxt ? ' / ' + bkTxt : '') + ')から12か月分を推計'
+      : '明細 ' + nIn + 'か月分(' + monthList(mIn) + ')を入力' + (nEst ? '、' + nEst + 'か月を推計' : '');
+    // 推計の説明。季節指数の記録がある分は「エリア別の指数」「確認中のエリアは関西で代用」を明記する
+    var daiyouNote = seasonArea && seasonArea !== v.area
+      ? esc(v.area) + 'エリアの季節指数は確認中のため、' + esc(seasonArea) + 'エリアの値で代用しています。' : '';
+    var seasonNote = !nEst ? '' : (seasonArea
+      ? '* の月(' + nEst + 'か月)は明細の値が無いため、明細の値を' + esc(seasonArea) + 'エリアの季節指数(月ごとの電気使用量の比率の目安)で各月に割り振って推計した値です。'
+      :'* の月(' + nEst + 'か月)は、明細の値から一般的な家庭の季節の変動の目安で推計した値です。');
     var made = v.preview ? dt(new Date()) + '(試算・未保存)' : dt(v.updated_at || v.created_at);
+    // 上昇率別の結果(画面では月別の後、印刷では1枚目に出すため2か所で使う)
+    var scenHtml = '<h3>電気料金の上昇率別 累計削減額と回収年数</h3><div class="scen">' +
+      (r.scenarios || []).map(function (x) {
+        var n = function (val) { return '<dd class="' + (val < 0 ? 'neg' : '') + '">' + yen(val) + '</dd>'; };
+        return '<div><div class="sh">上昇率 年' + pct(x.rate) + '</div><dl>' +
+          '<dt>回収年数</dt><dd class="pb">' + years(x.payback_years) + '</dd>' +
+          '<dt>15年累計削減額</dt><dd>' + yen(x.cum15) + '</dd>' +
+          '<dt>15年 差引後</dt>' + n(x.net15) +
+          '<dt>20年累計削減額</dt><dd>' + yen(x.cum20) + '</dd>' +
+          '<dt>20年 差引後</dt>' + n(x.net20) + '</dl></div>';
+      }).join('') + '</div>' +
+      '<p class="small muted" style="margin:6px 0 0">差引後 = 累計削減額 − 購入価格(' + yen(r.purchase_price) + ')。回収年数 = 累計削減額が購入価格に達するまでの年数。</p>';
 
     var html = '<article class="report" id="report">' +
       '<header class="rp-head"><div class="rp-title">蓄電池導入による電気料金の削減試算</div>' +
@@ -793,35 +1005,36 @@
       '<div class="rp-kpi hl"><span>削減率</span><b>' + (r.saving_rate == null ? '—' : pct(r.saving_rate)) + '</b></div>' +
       '</div></section>' +
 
-      '<section><h3>月別の電気料金</h3><div class="chart" role="img" aria-label="月別の導入前・導入後の電気料金の棒グラフ">' +
+      // 印刷では上昇率別の結果を1枚目(初年度の結果の下)に出す。画面は従来どおり月別の表の後
+      '<section class="print-only">' + scenHtml + '</section>' +
+
+      '<section><h3>月別の電気料金</h3>' +
+      (nIn ? '<p class="rp-src">明細の値(実績) <b>' + nIn + 'か月</b> / 推計 <b>' + nEst + 'か月</b>' + (nEst ? '(表の * の月)' : '') + '</p>' : '') +
+      '<div class="chart" role="img" aria-label="月別の導入前・導入後の電気料金の棒グラフ">' +
       '<div class="legend"><span><i class="c-before"></i>導入前</span><span><i class="c-after"></i>導入後</span></div>' +
       months.map(function (x) {
-        return '<div class="crow"><span>' + x.m + '月</span><div class="bars"><i class="c-before" style="width:' + w(x.before) + '"></i><i class="c-after" style="width:' + w(x.after) + '"></i></div></div>';
+        return '<div class="crow"><span>' + x.m + '月' + (monthly[x.m] && monthly[x.m].est ? '*' : '') + '</span><div class="bars"><i class="c-before" style="width:' + w(x.before) + '"></i><i class="c-after" style="width:' + w(x.after) + '"></i></div></div>';
       }).join('') +
-      '<div class="scale">棒の右端 = ' + yen(max) + '</div></div>' +
+      '<div class="scale">棒の右端 = ' + yen(max) + '</div></div></section>' +
+
+      // ここから印刷の2枚目
+      '<div class="rp-page2">' +
+      '<h3 class="print-only">月別の電気料金・使用量</h3>' +
       '<div class="tblwrap"><table class="mtbl"><colgroup><col style="width:2.6em"><col style="width:5.4em"><col style="width:6.2em"><col style="width:6.2em"><col style="width:6.2em"></colgroup>' +
       '<thead><tr><th>月</th><th>使用量<br>(kWh)</th><th>導入前<br>(円)</th><th>導入後<br>(円)</th><th>削減額<br>(円)</th></tr></thead><tbody>' +
       months.map(function (x) {
         var mm = monthly[x.m] || {};
         var e = mm.est ? ' class="est"' : '';
-        return '<tr><td>' + x.m + '月' + (mm.est ? '*' : '') + '</td><td' + (e || (unitMode && x.kwh_derived ? ' class="est"' : '')) + '>' + kwhCell(x) + '</td><td' + e + '>' + num(x.before) + '</td><td>' + num(x.after) + '</td><td>' + num(x.saving) + '</td></tr>';
+        var ke = e || ((unitMode && x.kwh_derived) || mm.fill === 'kwh' ? ' class="est"' : '');
+        var fe = e || (mm.fill === 'fee' ? ' class="est"' : '');
+        return '<tr><td>' + x.m + '月' + (mm.est ? '*' : '') + '</td><td' + ke + '>' + kwhCell(x) + '</td><td' + fe + '>' + feeCell(x) + '</td><td>' + num(x.after) + '</td><td>' + num(x.saving) + '</td></tr>';
       }).join('') + '</tbody>' +
       '<tfoot><tr><td>年間</td><td>' + (kwhAll ? (hasDerived ? '(' + num(Math.round(kwhTotal)) + ')' : num(Math.round(kwhTotal))) : '—') + '</td><td>' + num(r.before_year) + '</td><td>' + num(r.after_year) + '</td><td>' + num(r.saving_year) + '</td></tr></tfoot></table></div>' +
-      (hasEst ? '<p class="small muted" style="margin:4px 0 0">* の月は、基準月の値から季節の変動の目安で推計した値です。</p>' : '') +
+      (nEst ? '<p class="small muted" style="margin:4px 0 0">' + (nIn ? '* の付かない月(' + nIn + 'か月)は明細の値(実績)です。' : '') + seasonNote + '</p>' : '') +
+      (hasFill ? '<p class="small muted" style="margin:4px 0 0">( )の値は、明細に料金か使用量の片方しか無い月について、もう片方を単価(明細の料金 ÷ 使用量。分からない場合は ' + UNIT_PRICE_BEFORE + '円/kWh)で補った値です。</p>' : '') +
       (hasDerived ? '<p class="small muted" style="margin:4px 0 0">( )の使用量は、使用量の入力が無いため 電気料金 ÷ ' + fb + '円/kWh で見積もった値です。</p>' : '') +
-      '</section>' +
 
-      '<section><h3>電気料金の上昇率別 累計削減額と回収年数</h3><div class="scen">' +
-      (r.scenarios || []).map(function (x) {
-        var n = function (val) { return '<dd class="' + (val < 0 ? 'neg' : '') + '">' + yen(val) + '</dd>'; };
-        return '<div><div class="sh">上昇率 年' + pct(x.rate) + '</div><dl>' +
-          '<dt>回収年数</dt><dd class="pb">' + years(x.payback_years) + '</dd>' +
-          '<dt>15年累計削減額</dt><dd>' + yen(x.cum15) + '</dd>' +
-          '<dt>15年 差引後</dt>' + n(x.net15) +
-          '<dt>20年累計削減額</dt><dd>' + yen(x.cum20) + '</dd>' +
-          '<dt>20年 差引後</dt>' + n(x.net20) + '</dl></div>';
-      }).join('') + '</div>' +
-      '<p class="small muted" style="margin:6px 0 0">差引後 = 累計削減額 − 購入価格(' + yen(r.purchase_price) + ')。回収年数 = 累計削減額が購入価格に達するまでの年数。</p></section>' +
+      '<section class="screen-only">' + scenHtml + '</section>' +
 
       '<section><h3>試算の条件</h3><dl class="rp-cond">' +
       '<dt>エリア</dt><dd>' + esc(v.area) + '</dd>' +
@@ -829,7 +1042,7 @@
       '<dt>プラン</dt><dd>' + esc(v.plan) + '</dd>' +
       '<dt>台数</dt><dd>' + esc(v.units) + '台</dd>' +
       '<dt>購入価格</dt><dd>' + yen(v.purchase_price) + '</dd>' +
-      '<dt>基準月</dt><dd>' + esc(v.base_month) + '月 / ' + yen(v.base_fee) + (v.base_kwh != null ? ' / ' + num(v.base_kwh) + 'kWh' : '') + '</dd>' +
+      '<dt>電気料金の入力</dt><dd>' + srcTxt + '</dd>' +
       (unitMode
         ? '<dt>導入後単価</dt><dd>' + unitTxt(unit) + '(導入後の料金 = 使用量 × 導入後単価)</dd>'
         : '<dt>削減率</dt><dd>' + pct(v.reduction_rate_snapshot != null ? v.reduction_rate_snapshot : r.reduction_rate) + '(導入後の料金 = 導入前 ×(1 − 削減率))</dd>') +
@@ -845,9 +1058,12 @@
         : '') +
       '<li>電気料金は、導入前・導入後とも同じ上昇率で毎年上がる前提で計算しています。</li>' +
       '<li>機器の保証期間は' + WARRANTY_YEARS + '年です。16年目以降の金額(20年累計など)は、故障しなかった場合の試算です。</li>' +
-      '<li>月別の電気料金・使用量には、基準月の値から一般的な家庭の季節の変動の目安で推計した値を含みます' + (hasEst ? '(表の * の月)' : '') + '。</li>' +
+      (hasEst
+        ? '<li>月別の電気料金・使用量には、明細の値から季節指数で推計した値(表の * の月)を含みます。推計値は実際の値とは異なる場合があります。' + daiyouNote + '</li>'
+        : (nIn ? '<li>月別の電気料金・使用量は、すべてお客様の明細の値(実績)です' + (hasFill ? '(( )は補った値)' : '') + '。</li>' : '')) +
       '</ul></section>' +
       '<div class="rp-foot">' + (v.issuer ? esc(v.issuer) : '') + '</div>' +
+      '</div>' +
       '</article>';
     return html;
   }
@@ -894,8 +1110,8 @@
       (changed ? '<div class="notice warn">この試算は保存した時点の設定(導入後単価 ' + unitTxt(s.unit_price_snapshot) + '・上昇率 ' + snap.map(pct).join('・') + ')で計算しています。今の設定は導入後単価 ' +
         unitTxt(st.unit_price_after) + '・上昇率 ' + cur.map(pct).join('・') + 'です。' + redo + '</div>' : '') +
       acts + '</div>' +
-      '<div style="margin-top:12px">' + reportHtml(s) + '</div>' +
-      '<div style="margin-top:16px">' + acts.replace(/id="(pr|cp|dl)"/g, 'id="$1b"') + homeBtn() + '</div>';
+      '<div class="sim-out" style="margin-top:12px">' + reportHtml(s) + '</div>' +
+      '<div class="no-print" style="margin-top:16px">' + acts.replace(/id="(pr|cp|dl)"/g, 'id="$1b"') + homeBtn() + '</div>';
     bindHeader();
     var on = function (id, fn) { [id, id + 'b'].forEach(function (x) { var b = document.getElementById(x); if (b) b.addEventListener('click', fn); }); };
     on('pr', function () { window.print(); });
