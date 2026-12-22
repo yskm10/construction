@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#14213d">
-<title>蓄電池管理</title>
-<meta name="apple-mobile-web-app-title" content="蓄電池管理">
+<title>業務メニュー | 株式会社メディコム</title>
 <link rel="stylesheet" href="style.css">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -99,7 +98,7 @@
           (x.b.length ? badges(x.b) : '') + '</a>';
       }).join('') + '</nav>' +
       '<p class="small muted" style="margin-top:20px">営業マン・代理店に案内するページ: ' +
-      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agency.html">商談登録(代理店用)</a> / <a href="agents/">営業パートナー応募フォーム</a> / <a href="./">施工写真(請負会社用)</a></p>';
+      '<a href="agents/portal.html">案件登録(営業マン用)</a> / <a href="agency.html">代理店ページ(商談・案件登録・施工写真)</a> / <a href="agents/">営業パートナー応募フォーム</a> / <a href="./">施工写真(請負会社用)</a></p>';
     document.getElementById('out').addEventListener('click', function () { sb.auth.signOut().then(function () { viewLogin(); }); });
     var re = document.getElementById('re'); if (re) re.addEventListener('click', function () { this.disabled = true; loadCounts().then(render); });
   }

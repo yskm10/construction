@@ -5,12 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="theme-color" content="#14213d">
-<title>蓄電池管理</title>
-<meta name="apple-mobile-web-app-title" content="蓄電池管理">
+<title>代理店ページ | 株式会社メディコム</title>
 <link rel="stylesheet" href="style.css">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="manifest" href="manifest-agency.webmanifest">
+<link rel="manifest" href="manifest.webmanifest">
 </head>
 <body>
 <main id="app" class="wrap ag" aria-live="polite"></main>
@@ -21,11 +20,15 @@
 <script>
 (function () {
   'use strict';
-  // 代理店用の商談登録ページ。ログインは代理店ごとのID・パスワード(管理画面の代理店タブで発行)。
-  // データは kj_agency_* 関数だけを通る(自分の代理店の商談だけ。他の登録者の情報は返ってこない)
+  // 代理店ページ(ホーム → 商談登録・一覧 / 案件登録 / シミュレーション / 施工写真)
+  //   ログインは代理店ごとのID・パスワード(管理画面の代理店タブで発行)。代理店と施工店は同じIDの枠で、
+  //   使える画面は管理画面で付けた権限で決まる(代理店権限 can_sell = 商談・案件登録 / 施工店権限 can_install = 施工写真)。
+  //   データは kj_agency_* 関数だけを通る(DB側でも毎回、トークンと権限を確かめる。migrations/005・007)。
   // オーナーモード: admin.html・home.html と同じオーナーアカウント(Supabase Auth)でログインし、kj_admin_* 関数で
-  // 全商談の一覧・オーナーとしての登録・進展メモ・成約/失注を扱う(agents/portal.html のオーナーモードと同じ方式)
+  //   全商談・申込情報を扱う。ホームでは全カードと管理画面へのリンクを出す。施工写真は index.html(オーナーモード)を開く。
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
+  var SIM_URL = 'https://solar-battery-simulator.vercel.app/company-login';
+  var MAX_BILLS = 3;
   var app = document.getElementById('app');
   var dlg = document.getElementById('dlg');
   var store = {
@@ -36,6 +39,8 @@
   var token = store.get('agc_token');
   var agencyName = store.get('agc_name') || '';
   var leads = [], filter = '商談中';
+  var busy = false;   // 写真の送信中(画面を離れない)
+  var navSeq = 0;     // 画面遷移の通し番号。遅れて届いた古い応答で画面を上書きしないため
   // 'agency' = 代理店(ID・パスワード方式) / 'owner' = オーナー(admin.html・home.html と同じ Supabase Auth)
   var mode = null;
   var loginKind = store.get('agc_login_kind') === 'owner' ? 'owner' : 'agency';
@@ -103,7 +108,13 @@
     var x = new Date(s); if (isNaN(x)) return s.slice(0, 10).replace(/-/g, '/');
     return x.getFullYear() + '/' + ('0' + (x.getMonth() + 1)).slice(-2) + '/' + ('0' + x.getDate()).slice(-2);
   }
+  function todayStr() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
   function man(v) { return Number(v).toLocaleString('ja-JP', { maximumFractionDigits: 1 }) + '万円'; }
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var a = new Uint8Array(16); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+  }
 
   function rpc(fn, args) {
     return fetch(API + '/rest/v1/rpc/' + fn, {
@@ -122,19 +133,25 @@
     });
   }
   function clearSession() { token = null; store.del('agc_token'); store.del('agc_name'); }
+  function go(h) { if (location.hash === h) route(); else location.hash = h; }
   // オーナーモードで権限エラー(セッション切れ・オーナー以外のアカウント)になったとき
   function ownerExpired() {
     mode = null; closeDialog();
     var after = function () { viewLogin('ログインの有効期限が切れたか、オーナーのアカウントではありません。もう一度ログインしてください。', 'owner'); };
     loadSb().then(function (c) { return c.auth.signOut(); }).then(after, after);
   }
+  function isAgencyExpired(e) { return mode !== 'owner' && e && (e.code === '28000' || e.message === 'unauthorized'); }
   function onError(e, fallback) {
     if (mode === 'owner' && e && (e.code === '42501' || e.code === 'PGRST301' || e.code === 'PGRST303')) { ownerExpired(); return; }
     if (mode === 'owner' && e && e.message === 'sdk') { toast('ログインの準備ができませんでした。電波の良い場所でページを読み込み直してください', true); return; }
-    if (mode !== 'owner' && e && (e.code === '28000' || e.message === 'unauthorized')) {
+    if (isAgencyExpired(e)) {
       clearSession(); closeDialog(); mode = null;
       viewLogin('ログインの有効期限が切れました。もう一度ログインしてください。', 'agency');
       return;
+    }
+    // 代理店: 権限が無い画面(メディコムが権限を外した直後など)→ ホームへ戻して、使える画面だけを出す
+    if (mode === 'agency' && e && e.code === '42501') {
+      closeDialog(); toast(e.message || 'この画面を使う権限がありません', true); go('#/'); return;
     }
     if (e && (e.code === 'P0001' || e.code === 'P0002' || e.code === '54000') && e.message) { toast(e.message, true); return; }
     toast(fallback || '通信に失敗しました。電波の良い場所でもう一度お試しください', true);
@@ -145,13 +162,16 @@
 
   function header() {
     if (mode === 'owner') {
-      return '<div class="top withnav"><div class="brand">商談登録<small>オーナーモード</small></div>' +
-        '<div class="topnav"><a class="btn ghost small" href="home.html">ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
+      return '<div class="top withnav"><div class="brand">代理店ページ<small>オーナーモード</small></div>' +
+        '<div class="topnav"><a class="btn ghost small" href="home.html">管理ホーム</a><button class="btn ghost small" id="logout" type="button">ログアウト</button></div></div>';
     }
-    return '<div class="top"><div class="brand">商談登録<small>代理店</small></div>' +
-      (mode === 'agency' && token ? '<div class="who">' + esc(agencyName) + '<br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') + '</div>';
+    return '<div class="top"><div class="brand">代理店ページ<small>株式会社メディコム</small></div>' +
+      (mode === 'agency' && token ? '<div class="who"><span class="who-name">' + esc(agencyName) + '</span><br><button class="btn ghost small" id="logout" type="button">ログアウト</button></div>' : '') + '</div>';
   }
+  // 各画面の「ホームへ戻る」(大きいボタン)
+  function homeBtn() { return '<a class="btn block home-back" href="#/">← ホームへ戻る</a>'; }
   function logout() {
+    if (busy) return;
     if (mode === 'owner') {
       mode = null;
       var after = function () { toast('ログアウトしました'); viewLogin(null, 'owner'); };
@@ -165,10 +185,15 @@
     var b = document.getElementById('logout');
     if (b) b.addEventListener('click', logout);
   }
+  function setAgencyName(n) {
+    if (mode !== 'agency' || !n || n === agencyName) return;
+    agencyName = n; store.set('agc_name', agencyName);
+    var w = app.querySelector('.who-name'); if (w) w.textContent = agencyName;
+  }
 
   // ---- データの読み書き(代理店とオーナーで呼ぶ関数だけが違う) ----
-  // オーナーの一覧(kj_admin_leads)は形が違うので、代理店と同じ形(check_label・price_consult・events[].by)にそろえる
-  function fromAdmin(l) {
+  // オーナーの一覧(kj_admin_leads)は形が違うので、代理店と同じ形(check_label・price_consult・events[].by・switch_status)にそろえる
+  function fromAdmin(l, sw) {
     var x = {}; Object.keys(l).forEach(function (k) { x[k] = l[k]; });
     x.check_label = l.dup_status === '確認中' ? '確認中' : (l.dup_status === '重複' ? '優先権なし' : null);
     x.price_consult = l.channel === '代理店' && Number(l.unit_price_man) <= 180;
@@ -176,12 +201,18 @@
       return { kind: e.kind, note: e.note, created_at: e.created_at, priority_after: e.priority_after,
         by: e.actor === '代理店' ? '代理店' : (e.actor === '店主' ? 'オーナー' : '') };
     });
+    x.switch_status = sw[l.id] || null;
     return x;
   }
   var api = {
     list: function () {
-      if (mode === 'owner') return ownerRpc('kj_admin_leads').then(function (r) { return { leads: (r || []).map(fromAdmin) }; });
-      return rpc('kj_agency_leads', { p_token: token });
+      if (mode !== 'owner') return rpc('kj_agency_leads', { p_token: token });
+      // 申込情報(migrations/007)が読めなくても、商談の一覧は出す
+      var sws = ownerRpc('kj_admin_switch_requests').catch(function () { return []; });
+      return Promise.all([ownerRpc('kj_admin_leads'), sws]).then(function (rs) {
+        var sw = {}; (rs[1] || []).forEach(function (s) { sw[s.lead_id] = s.status; });
+        return { leads: (rs[0] || []).map(function (l) { return fromAdmin(l, sw); }) };
+      });
     },
     submit: function (d) {
       if (mode !== 'owner') return rpc('kj_agency_submit_lead', { p_token: token, p: d });
@@ -197,6 +228,19 @@
     report: function (id, result, note) {
       return mode === 'owner' ? ownerRpc('kj_admin_set_lead_status', { p_id: id, p_status: result, p_note: note })
         : rpc('kj_agency_report_lead', { p_token: token, p_id: id, p_result: result, p_note: note });
+    },
+    // 成約 + 申込情報の下書き(商談の内容で自動入力)。既にあればそれを返す
+    win: function (id, note) {
+      return mode === 'owner' ? ownerRpc('kj_admin_win_lead', { p_lead_id: id, p_note: note || null })
+        : rpc('kj_agency_win_lead', { p_token: token, p_lead_id: id, p_note: note || null });
+    },
+    switchGet: function (id) {
+      return mode === 'owner' ? ownerRpc('kj_admin_switch', { p_lead_id: id })
+        : rpc('kj_agency_switch', { p_token: token, p_lead_id: id });
+    },
+    switchSave: function (id, p, submit) {
+      return mode === 'owner' ? ownerRpc('kj_admin_save_switch', { p_lead_id: id, p: p, p_submit: !!submit })
+        : rpc('kj_agency_save_switch', { p_token: token, p_lead_id: id, p: p, p_submit: !!submit });
     }
   };
 
@@ -205,7 +249,7 @@
     function tab(k, label) {
       return '<button class="tab" role="tab" type="button" data-kind="' + k + '" aria-selected="' + (kind === k) + '">' + label + '</button>';
     }
-    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agency', '代理店') + tab('owner', 'オーナーログイン') + '</div>';
+    return '<div class="tabs" role="tablist" aria-label="ログインの種類">' + tab('agency', '代理店・施工店') + tab('owner', 'オーナーログイン') + '</div>';
   }
   function bindLoginTabs() {
     Array.prototype.forEach.call(app.querySelectorAll('.tab[data-kind]'), function (t) {
@@ -217,6 +261,7 @@
     });
   }
   function viewLogin(msg, kind) {
+    ++navSeq;
     loginKind = kind || loginKind;
     if (loginKind === 'owner') { viewOwnerLogin(msg); return; }
     app.innerHTML = header() + loginTabs('agency') +
@@ -232,13 +277,13 @@
       var id = document.getElementById('lid').value.normalize('NFKC').replace(/\s/g, '');
       var pw = document.getElementById('pw').value.normalize('NFKC');
       if (!id || !pw) { viewLogin('IDとパスワードを入力してください'); return; }
-      var go = document.getElementById('go'); go.disabled = true; go.textContent = '確認中…';
+      var gob = document.getElementById('go'); gob.disabled = true; gob.textContent = '確認中…';
       rpc('kj_agency_login', { p_login_id: id, p_password: pw }).then(function (r) {
         if (r && r.ok) {
           token = r.token; agencyName = r.agency_name || '';
           store.set('agc_token', token); store.set('agc_name', agencyName);
           mode = 'agency';
-          viewMain();
+          go('#/');
         } else if (r && r.error === 'locked') {
           viewLogin('入力の誤りが続いたため、一時的に使えません。15分ほどしてからもう一度お試しください。');
         } else if (r && r.error === 'disabled') {
@@ -268,12 +313,12 @@
       ev.preventDefault();
       var em = document.getElementById('em').value.trim(), pw = document.getElementById('pw').value;
       if (!em || !pw) { viewOwnerLogin('メールアドレスとパスワードを入力してください'); return; }
-      var go = document.getElementById('go'); go.disabled = true; go.textContent = '確認中…';
+      var gob = document.getElementById('go'); gob.disabled = true; gob.textContent = '確認中…';
       loadSb().then(function (c) {
         return c.auth.signInWithPassword({ email: em, password: pw }).then(function (r) {
           if (r.error) { viewOwnerLogin('メールアドレスまたはパスワードが違います'); return; }
           return checkOwner().then(function (ok) {
-            if (ok) { mode = 'owner'; filter = '商談中'; viewMain(); return; }
+            if (ok) { mode = 'owner'; filter = '商談中'; go('#/'); return; }
             return c.auth.signOut().then(function () {
               viewOwnerLogin('このアカウントには権限がありません。オーナーのアカウントでログインしてください。');
             });
@@ -284,7 +329,63 @@
     var first = document.getElementById('em'); if (first) first.focus();
   }
 
-  // ---- 登録フォーム + 一覧 ----
+  // =====================================================================
+  // ホーム
+  // =====================================================================
+  function badge(label, n, cls) {
+    if (n == null || Number(n) <= 0) return '';
+    return '<span class="badge' + (cls ? ' ' + cls : '') + '">' + esc(label) + ' ' + Number(n) + '件</span>';
+  }
+  function homeCard(x) {
+    var b = (x.b || []).join('');
+    return '<a class="home-card" href="' + esc(x.href) + '"' + (x.ext ? ' target="_blank" rel="noopener"' : '') + '>' +
+      '<span class="t">' + esc(x.t) + '</span><span class="d">' + esc(x.d) + '</span>' +
+      (b ? '<div class="badges">' + b + '</div>' : '') + '</a>';
+  }
+  function viewHome() {
+    var my = ++navSeq;
+    app.innerHTML = header() + '<h1>ホーム</h1><p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    bindHeader();
+    var load = mode === 'owner' ? Promise.resolve(null) : rpc('kj_agency_home', { p_token: token });
+    load.then(function (h) {
+      if (my !== navSeq) return;
+      var owner = mode === 'owner';
+      h = h || {};
+      if (!owner) setAgencyName(h.agency_name);
+      var sell = owner || h.can_sell === true, inst = owner || h.can_install === true;
+      var cards = [];
+      if (sell) {
+        cards.push({ href: '#/leads', t: '商談登録・一覧', d: T('商談を登録して優先権(60日)を確保します。進展の記録、成約・失注の報告もここから。', 'すべての商談の一覧と、オーナーとしての商談登録'),
+          b: owner ? [] : [badge('商談中', h.leads_open, 'none'), badge('優先権切れ間近', h.leads_expiring, 'bad')] });
+        cards.push({ href: '#/switch', t: '案件登録', d: '成約した商談の申込情報(電力切替)を入力して提出します。お客様名・住所・電話・台数・価格は商談から自動で入ります。',
+          b: owner ? [] : [badge('申込情報の未入力', h.won_unfiled)] });
+      }
+      cards.push({ href: SIM_URL, ext: true, t: 'シミュレーション', d: '蓄電池の導入効果のシミュレーション(別のタブで開きます)' });
+      if (inst) {
+        cards.push({ href: owner ? 'index.html' : '#/photos', t: '施工写真', d: T('担当する施工案件の写真を、項目ごとに撮影して送ります。', 'すべての現場の施工写真(施工管理の写真ページを開きます)'),
+          b: owner ? [] : [badge('施工中の案件', h.install_projects, 'none'), badge('写真が足りない案件', h.install_missing)] });
+      }
+      if (owner) {
+        cards.push({ href: 'admin.html#leads', t: '管理画面', d: '商談の重複確認・価格の承認・申込情報の確認、代理店の権限(代理店タブ)' });
+      }
+      app.innerHTML = header() +
+        '<h1>ホーム</h1><p class="sub">' + T('使いたいメニューを選んでください。', 'オーナーモードでは、すべてのメニューを使えます。') + '</p>' +
+        (!sell && !inst ? '<div class="notice warn">使えるメニューがまだありません。メディコムの担当にお問い合わせください。</div>' : '') +
+        '<nav class="home-grid" aria-label="メニュー">' + cards.map(homeCard).join('') + '</nav>';
+      bindHeader();
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      onError(e, 'ホームを読み込めませんでした');
+      if (!mode) return;
+      app.innerHTML = header() + '<h1>ホーム</h1><div class="notice bad">読み込めませんでした。</div><button class="btn block" id="rl" type="button">もう一度読み込む</button>';
+      bindHeader();
+      document.getElementById('rl').addEventListener('click', viewHome);
+    });
+  }
+
+  // =====================================================================
+  // 商談登録・一覧
+  // =====================================================================
   function formHtml() {
     return '<form id="lf" novalidate>' +
       '<label class="field"><span>お客様名(会社名または氏名) *</span><input name="client_name" type="text" maxlength="100" autocomplete="off" required></label>' +
@@ -299,15 +400,17 @@
   }
   function priceOf(v) { var s = String(v || '').normalize('NFKC').replace(/[,\s万円]/g, ''); return /^\d{1,4}(\.\d)?$/.test(s) ? Number(s) : null; }
 
-  function viewMain(okHtml) {
-    app.innerHTML = header() +
+  function viewLeads(okHtml) {
+    ++navSeq;
+    app.innerHTML = header() + homeBtn() +
       '<h1>商談を登録する</h1>' +
-      T('<p class="sub">お客様との商談が始まったら登録してください。登録した日から<b>60日間</b>、この商談の優先権があります。進展を記録すると、その日から60日に延びます。</p>',
+      T('<p class="sub">お客様との商談が始まったら登録してください。登録した日から<b>60日間</b>、この商談の優先権があります。進展を記録すると、その日から60日に延びます。成約したら「成約にする」を押すと、案件登録(申込情報)の入力に進みます。</p>',
         '<p class="sub">オーナーが受けた商談を「オーナー」チャネルで登録します。優先権(60日)と重複チェックの決まりは代理店と同じです。代理店・営業パートナーの代理登録、重複の判断、価格の承認は<a href="admin.html#leads">管理画面の商談タブ</a>で行ってください。</p>') +
       (okHtml || '') +
       '<div class="card">' + formHtml() + '</div>' +
       '<h2 style="margin-top:28px">' + T('登録した商談', 'すべての商談') + '</h2>' +
-      '<div id="list"><p class="muted"><span class="spinner" aria-hidden="true"></span> 読み込み中…</p></div>';
+      '<div id="list"><p class="muted"><span class="spinner" aria-hidden="true"></span> 読み込み中…</p></div>' +
+      '<div style="margin-top:20px">' + homeBtn() + '</div>';
     bindHeader();
     var f = document.getElementById('lf');
     var hint = function () {
@@ -318,6 +421,8 @@
     f.addEventListener('input', hint);
     f.addEventListener('submit', function (ev) {
       ev.preventDefault();
+      var gob = document.getElementById('go');
+      if (gob.disabled) return; // 二重押し防止
       var g = function (n) { return f.elements[n].value.normalize('NFKC').trim(); };
       var d = { client_name: g('client_name'), address: g('address'), phone: g('phone'), unit_price_man: priceOf(g('unit_price_man')),
         quantity: parseInt(g('quantity'), 10), note: f.elements.note.value.trim() };
@@ -328,7 +433,7 @@
       if (d.unit_price_man == null || d.unit_price_man <= 0 || d.unit_price_man >= 2000) { toast('販売価格は1台あたりの万円で入力してください(例: 200)', true); return; }
       if (!(d.quantity >= 1 && d.quantity <= 99)) { toast('台数は1〜99で入力してください', true); return; }
       if (!confirm('「' + d.client_name + '」様 ' + d.quantity + '台 / 1台' + d.unit_price_man + '万円(税別) で登録します。よろしいですか?')) return;
-      var go = document.getElementById('go'); go.disabled = true; go.textContent = '送信中…';
+      gob.disabled = true; gob.textContent = '送信中…';
       d.unit_price_man = String(d.unit_price_man); d.quantity = String(d.quantity);
       api.submit(d).then(function (r) {
         var msg = '<div class="notice ok" role="status">登録しました(商談No.' + esc(r.lead_no) + ')。優先権は今日から60日です。</div>' +
@@ -336,8 +441,8 @@
             '<div class="notice warn">別の登録者の商談と電話か住所が一致したため「確認中」になりました。相手は下の一覧で確認できます。判断は<a href="admin.html#leads">管理画面の商談タブ</a>で行ってください。</div>') : '') +
           (r.price_consult ? '<div class="notice warn">1台180万円以下のため、事前相談の対象として記録しました。担当営業にご相談ください。</div>' : '');
         filter = '商談中';
-        viewMain(msg); window.scrollTo(0, 0);
-      }).catch(function (e) { go.disabled = false; go.textContent = 'この内容で登録する'; onError(e, '登録できませんでした。入力内容をご確認ください'); });
+        viewLeads(msg); window.scrollTo(0, 0);
+      }).catch(function (e) { gob.disabled = false; gob.textContent = 'この内容で登録する'; onError(e, '登録できませんでした。入力内容をご確認ください'); });
     });
     loadList();
   }
@@ -345,6 +450,12 @@
   function statusChip(s) {
     var cls = s === '成約' ? 'ok' : (s === '失注' || s === '優先権切れ' ? 'bad' : 'accent');
     return '<span class="chip ' + cls + '">' + esc(s) + '</span>';
+  }
+  // 申込情報の状態の表示
+  function switchChip(s) {
+    if (s === '確認済み') return '<span class="chip ok">申込: 確認済み</span>';
+    if (s === '未確認') return '<span class="chip accent">申込: 提出済み</span>';
+    return '<span class="chip warn">申込: 未入力</span>';
   }
   function priorityHtml(l) {
     if (l.status !== '商談中') return '';
@@ -363,7 +474,7 @@
       var hit = [m.match_phone ? '電話' : '', m.match_address ? '住所' : ''].filter(Boolean).join('・');
       return '<div class="match"><div class="row between" style="gap:4px 8px"><b>No.' + esc(m.lead_no) + ' ' + esc(m.registrant) + '</b>' +
         '<span>' + statusChip(m.status) + ' <span class="chip">' + (m.earlier ? '先着' : '後着') + '</span></span></div>' +
-        '<div class="small">' + esc(m.channel) + '・' + dt(m.created_at) + ' 登録・一致: <b>' + esc(hit) + '</b>' +
+        '<div class="small">' + esc(m.channel === '店主' ? 'オーナー' : m.channel) + '・' + dt(m.created_at) + ' 登録・一致: <b>' + esc(hit) + '</b>' +
         (m.has_priority ? '・優先権 ' + dt(m.priority_until) + 'まで' : '') + (m.dup_status === '重複' ? '・重複(優先権なし)' : '') + '</div>' +
         '<div class="small" style="overflow-wrap:anywhere">' + esc(m.client_name) + '様 / ' + esc(m.address) + ' / ' + esc(m.phone) + '</div></div>';
     }).join('');
@@ -382,10 +493,23 @@
     var open = l.status === '商談中' || l.status === '優先権切れ';
     var ev = l.events || [];
     var owner = mode === 'owner';
+    var acts;
+    if (open) {
+      acts = '<div class="acts">' +
+        (l.status === '商談中' ? '<button class="btn small primary" data-act="note" type="button">進展を記録</button>' : '') +
+        '<button class="btn small" data-act="won" type="button">成約にする</button>' +
+        '<button class="btn small danger" data-act="lost" type="button">' + T('失注を報告', '失注にする') + '</button></div>';
+    } else if (l.status === '成約') {
+      acts = '<div class="acts"><button class="btn small primary" data-act="sw" type="button">' + (l.switch_status === '未確認' || l.switch_status === '確認済み' ? '申込情報を見る' : '申込情報を入力する') + '</button>' +
+        '<button class="btn small" data-act="note" type="button">メモを追加</button></div>';
+    } else {
+      acts = '<div class="acts"><button class="btn small" data-act="note" type="button">メモを追加</button></div>';
+    }
     return '<article class="card" data-lid="' + esc(l.id) + '">' +
       '<div class="hd"><div class="name">' + esc(l.client_name) + '様</div>' + statusChip(l.status) + '</div>' +
       '<div class="small muted">No.' + esc(l.lead_no) + '・' + dt(l.created_at) + ' 登録</div>' +
       '<div class="small" style="overflow-wrap:anywhere;margin-top:4px">' + esc(l.address) + '<br>' + esc(l.phone) + '</div>' +
+      (l.status === '成約' ? '<div style="margin-top:6px">' + switchChip(l.switch_status) + '</div>' : '') +
       '<dl class="dl">' +
       (owner ? '<dt>登録者</dt><dd>' + esc(regLabel(l)) + '</dd>' + (l.rep_name ? '<dt>担当営業</dt><dd>' + esc(l.rep_name) + '</dd>' : '') : '') +
       '<dt>台数</dt><dd>' + l.quantity + '台</dd>' +
@@ -399,11 +523,7 @@
         (l.check_label === '優先権なし' ? '<div class="notice bad">メディコムの確認の結果、この商談には優先権がありません。詳しくは担当営業にお問い合わせください。</div>' : '')) +
       (l.price_consult && open ? '<div class="notice warn">1台180万円以下のため、事前相談の対象です。</div>' : '') +
       (l.status === '優先権切れ' ? '<div class="notice bad">優先権の期限が切れました。成約・失注の' + T('報告', '記録') + 'はできます。</div>' : '') +
-      (open ? '<div class="acts">' +
-        (l.status === '商談中' ? '<button class="btn small primary" data-act="note" type="button">進展を記録</button>' : '') +
-        '<button class="btn small" data-act="won" type="button">' + T('成約を報告', '成約にする') + '</button>' +
-        '<button class="btn small danger" data-act="lost" type="button">' + T('失注を報告', '失注にする') + '</button></div>' :
-        '<div class="acts"><button class="btn small" data-act="note" type="button">メモを追加</button></div>') +
+      acts +
       (ev.length ? '<details class="log"><summary>経緯(' + ev.length + '件)</summary><table class="hist"><tbody>' + ev.map(function (e) {
         return '<tr><td style="white-space:nowrap">' + dt(e.created_at) + '</td><td class="memo"><b>' + esc(e.kind) + '</b>' + (e.by ? ' <span class="small muted">' + esc(e.by) + '</span>' : '') +
           (e.priority_after && e.kind === '進展メモ' ? '<br><span class="small muted">優先権を ' + dt(e.priority_after) + ' まで延長</span>' : '') +
@@ -427,19 +547,20 @@
       var id = a.getAttribute('data-lid'), l = leads.filter(function (x) { return x.id === id; })[0];
       var on = function (act, fn) { var b = a.querySelector('[data-act=' + act + ']'); if (b) b.addEventListener('click', fn); };
       on('note', function () { noteDialog(l); });
-      on('won', function () { reportDialog(l, '成約'); });
+      on('won', function () { winDialog(l); });
       on('lost', function () { reportDialog(l, '失注'); });
+      on('sw', function () { go('#/switch/' + l.id); });
     });
   }
   function loadList() {
+    var my = navSeq;
     return api.list().then(function (r) {
+      if (my !== navSeq) return;
       leads = (r && r.leads) || [];
-      if (mode === 'agency' && r && r.agency_name && r.agency_name !== agencyName) {
-        agencyName = r.agency_name; store.set('agc_name', agencyName);
-        var w = app.querySelector('.who'); if (w && w.firstChild) w.firstChild.textContent = agencyName;
-      }
+      setAgencyName(r && r.agency_name);
       drawList();
     }).catch(function (e) {
+      if (my !== navSeq) return;
       onError(e, '一覧を読み込めませんでした');
       var el = document.getElementById('list');
       if (el) { el.innerHTML = '<p class="muted">読み込めませんでした。</p><button class="btn" id="rl" type="button">もう一度読み込む</button>';
@@ -457,9 +578,10 @@
     document.getElementById('c').addEventListener('click', closeDialog);
     document.getElementById('nf').addEventListener('submit', function (ev) {
       ev.preventDefault();
+      var s = document.getElementById('s'); if (s.disabled) return;
       var note = ev.target.elements.note.value.trim();
       if (!note) { toast('内容を入力してください', true); return; }
-      var s = document.getElementById('s'); s.disabled = true;
+      s.disabled = true;
       api.note(l.id, note).then(function (r) {
         closeDialog();
         toast(r && r.extended ? '記録しました。優先権を ' + dt(r.priority_until) + ' まで延長しました' : '記録しました');
@@ -467,36 +589,495 @@
       }).catch(function (e) { s.disabled = false; onError(e, '記録できませんでした'); });
     });
   }
+  // 成約: 成約にして、申込情報の下書き(商談の内容を自動入力)を作り、そのまま入力画面へ
+  function winDialog(l) {
+    openDialog('<form id="wf" class="dlg ag" novalidate><h2>成約にする</h2>' +
+      '<p class="small muted">' + esc(l.client_name) + '様(No.' + esc(l.lead_no) + ')/ ' + l.quantity + '台 / 1台' + man(l.unit_price_man) + (mode === 'owner' ? ' / ' + esc(regLabel(l)) : '') + '</p>' +
+      '<p>この商談を「成約」にして、<b>案件登録(申込情報)</b>の入力に進みます。お客様名・住所・電話・台数・販売価格は商談の内容が自動で入ります。</p>' +
+      T('<p class="small muted">成約にした後は、商談の状態は変えられません(変更はメディコムにご連絡ください)。発注はこれまでどおり担当営業にご連絡ください。</p>',
+        '<p class="small muted">元に戻すときは管理画面の商談タブの「状態を変更」を使います。</p>') +
+      '<label class="field"><span>メモ(任意)</span><textarea name="note" rows="3" maxlength="1000"></textarea></label>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn primary" type="submit" id="s">成約にして申込情報へ</button></div></form>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    document.getElementById('wf').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var s = document.getElementById('s'); if (s.disabled) return;
+      s.disabled = true; s.textContent = '処理中…';
+      api.win(l.id, ev.target.elements.note.value.trim() || null).then(function () {
+        closeDialog(); toast('成約にしました。申込情報を入力してください');
+        go('#/switch/' + l.id);
+      }).catch(function (e) { s.disabled = false; s.textContent = '成約にして申込情報へ'; onError(e, '成約にできませんでした'); });
+    });
+  }
   function reportDialog(l, result) {
     openDialog('<form id="rf" class="dlg ag" novalidate><h2>' + esc(result) + T('を報告', 'にする') + '</h2>' +
       '<p class="small muted">' + esc(l.client_name) + '様(No.' + esc(l.lead_no) + ')/ ' + l.quantity + '台' + (mode === 'owner' ? ' / ' + esc(regLabel(l)) : '') + '</p>' +
-      '<p>' + T((result === '成約' ? 'この商談を「成約」にします。発注はこれまでどおり担当営業にご連絡ください。' : 'この商談を「失注」にします。優先権はなくなります。') + '報告した後は変更できません(変更はメディコムにご連絡ください)。',
-        'この商談を「' + esc(result) + '」にします。' + (result === '失注' ? '優先権はなくなり、申請中の価格承認は取下げになります。' : '') + '元に戻すときは管理画面の商談タブの「状態を変更」を使います。') + '</p>' +
+      '<p>' + T('この商談を「失注」にします。優先権はなくなります。報告した後は変更できません(変更はメディコムにご連絡ください)。',
+        'この商談を「' + esc(result) + '」にします。優先権はなくなり、申請中の価格承認は取下げになります。元に戻すときは管理画面の商談タブの「状態を変更」を使います。') + '</p>' +
       '<label class="field"><span>メモ(任意)</span><textarea name="note" rows="3" maxlength="1000"></textarea></label>' +
-      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn ' + (result === '成約' ? 'primary' : 'danger') + '" type="submit" id="s">' + esc(result) + 'にする</button></div></form>');
+      '<div class="actions"><button class="btn ghost" type="button" id="c">やめる</button><button class="btn danger" type="submit" id="s">' + esc(result) + 'にする</button></div></form>');
     document.getElementById('c').addEventListener('click', closeDialog);
     document.getElementById('rf').addEventListener('submit', function (ev) {
       ev.preventDefault();
-      var s = document.getElementById('s'); s.disabled = true;
+      var s = document.getElementById('s'); if (s.disabled) return;
+      s.disabled = true;
       api.report(l.id, result, ev.target.elements.note.value.trim() || null).then(function () {
-        closeDialog(); toast(result + T('を報告しました', 'にしました')); filter = result === '成約' ? '成約' : '失注・期限切れ'; loadList();
+        closeDialog(); toast(result + T('を報告しました', 'にしました')); filter = '失注・期限切れ'; loadList();
       }).catch(function (e) { s.disabled = false; onError(e, '報告できませんでした'); });
     });
   }
 
-  // 起動: オーナーのセッションがあればオーナーモード。なければ従来どおり(代理店のログイン or ログイン画面)
-  function startAgency() {
-    if (token) { mode = 'agency'; viewMain(); } else { viewLogin(); }
+  // =====================================================================
+  // 案件登録(成約した商談の一覧 → 申込情報の入力)
+  // =====================================================================
+  function viewSwitchList() {
+    var my = ++navSeq;
+    var title = '<h1>案件登録</h1><p class="sub">成約した商談の申込情報(電力切替に必要な情報)を入力して「提出する」を押してください。メディコムが内容を確認します。</p>';
+    app.innerHTML = header() + homeBtn() + title + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    bindHeader();
+    api.list().then(function (r) {
+      if (my !== navSeq) return;
+      setAgencyName(r && r.agency_name);
+      var rank = function (s) { return s === '確認済み' ? 2 : (s === '未確認' ? 1 : 0); };
+      var won = ((r && r.leads) || []).filter(function (l) { return l.status === '成約'; }).sort(function (a, b) {
+        return rank(a.switch_status) - rank(b.switch_status) || String(b.closed_date || '').localeCompare(String(a.closed_date || ''));
+      });
+      var html = header() + homeBtn() + title;
+      if (!won.length) {
+        html += '<div class="card"><p style="margin:0">成約した商談はまだありません。<br>商談の一覧で「成約にする」を押すと、ここに出ます。</p>' +
+          '<div class="acts"><a class="btn primary" href="#/leads">商談登録・一覧へ</a></div></div>';
+      } else {
+        var todo = won.filter(function (l) { return rank(l.switch_status) === 0; }).length;
+        if (todo) html += '<div class="notice warn">申込情報が未入力の案件が ' + todo + '件あります。</div>';
+        html += '<div class="cards">' + won.map(function (l) {
+          var doneSw = l.switch_status === '未確認' || l.switch_status === '確認済み';
+          return '<article class="card"><div class="hd"><div class="name">' + esc(l.client_name) + '様</div>' + switchChip(l.switch_status) + '</div>' +
+            '<div class="small muted">No.' + esc(l.lead_no) + (l.closed_date ? '・' + dt(l.closed_date) + ' 成約' : '') + (mode === 'owner' ? '・' + esc(regLabel(l)) : '') + '</div>' +
+            '<div class="small" style="overflow-wrap:anywhere;margin-top:4px">' + esc(l.address) + '</div>' +
+            '<dl class="dl"><dt>台数</dt><dd>' + l.quantity + '台</dd><dt>販売価格(1台)</dt><dd class="money">' + man(l.unit_price_man) + '</dd></dl>' +
+            '<div class="acts"><a class="btn small ' + (doneSw ? '' : 'primary') + '" href="#/switch/' + esc(l.id) + '">' +
+            (l.switch_status === '確認済み' ? '申込情報を見る' : (doneSw ? '申込情報を見る・修正する' : '申込情報を入力する')) + '</a></div></article>';
+        }).join('') + '</div>';
+      }
+      html += '<div style="margin-top:20px">' + homeBtn() + '</div>';
+      app.innerHTML = html; bindHeader();
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      onError(e, '読み込めませんでした');
+      if (!mode || location.hash !== '#/switch') return;
+      app.innerHTML = header() + homeBtn() + title + '<div class="notice bad">読み込めませんでした。</div><button class="btn block" id="rl" type="button">もう一度読み込む</button>';
+      bindHeader(); document.getElementById('rl').addEventListener('click', viewSwitchList);
+    });
   }
+
+  // 申込情報の入力画面。下書きが無い成約の商談(この機能の前に成約したもの等)は、ここで下書きを作る
+  function viewSwitch(leadId) {
+    var my = ++navSeq;
+    app.innerHTML = header() + homeBtn() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    bindHeader();
+    api.switchGet(leadId).then(function (r) {
+      if (r && r.request) return r.request;
+      if (r && r.lead_status === '成約') return api.win(leadId, null);
+      var e = new Error('この商談はまだ成約になっていません。商談の一覧で「成約にする」を押してください'); e.code = 'P0001'; throw e;
+    }).then(function (req) {
+      if (my !== navSeq) return;
+      renderSwitch(leadId, req);
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      onError(e, '申込情報を読み込めませんでした');
+      if (!mode || location.hash !== '#/switch/' + leadId) return;
+      app.innerHTML = header() + homeBtn() + '<div class="notice bad">申込情報を表示できませんでした。</div><a class="btn block" href="#/switch">案件登録の一覧へ</a>';
+      bindHeader();
+    });
+  }
+  function renderSwitch(leadId, s) {
+    var locked = s.status === '確認済み';
+    var fresh = s.status === '下書き' && !s.updated_at; // 成約で作られたばかり(まだ一度も保存していない)
+    var v = function (k) { return esc(s[k] == null ? '' : s[k]); };
+    // 商談から自動入力した項目(今も商談と同じ値のもの)に印を付ける
+    var auto = function (k, leadVal) { return s[k] != null && s[k] !== '' && String(s[k]) === String(leadVal == null ? '' : leadVal) ? ' <span class="chip accent">商談から自動入力</span>' : ''; };
+    var total = Math.round(Number(s.unit_price_man) * Number(s.quantity) * 10) / 10;
+    var stateNote = s.status === '確認済み' ? '<div class="notice ok">メディコムで確認済みです(' + dt(s.confirmed_at) + ')。変更が必要な場合はメディコムにご連絡ください。</div>'
+      : (s.status === '未確認' ? '<div class="notice ok">提出済みです(' + dt(s.submitted_at) + ')。メディコムが確認するまでは修正できます。修正したら、もう一度「提出する」を押してください。</div>'
+        : (fresh ? '<div class="notice ok" role="status">商談の内容(お客様名・住所・電話・台数・販売価格)を自動で入れました。残りの項目を入力して「提出する」を押してください。途中で「下書き保存」もできます。</div>'
+          : '<div class="notice warn">下書きです。入力が終わったら「提出する」を押してください。</div>'));
+    var head = '<h1 style="overflow-wrap:anywhere">申込情報の入力</h1>' +
+      '<p class="sub" style="overflow-wrap:anywhere">商談No.' + esc(s.lead_no) + ' / ' + esc(s.client_name) + '様</p>' + stateNote +
+      '<div class="card"><h2>販売内容(商談の内容)</h2><dl class="dl">' +
+      '<dt>台数</dt><dd>' + esc(s.quantity) + '台' + auto('quantity', s.quantity) + '</dd>' +
+      '<dt>販売価格(1台・税別)</dt><dd class="money">' + man(s.unit_price_man) + '</dd>' +
+      '<dt>合計(税別)</dt><dd class="money">' + man(total) + '</dd>' +
+      (s.closed_date ? '<dt>成約日</dt><dd>' + dt(s.closed_date) + '</dd>' : '') + '</dl>' +
+      '<p class="small muted" style="margin:0">台数・販売価格を変えるときは、メディコムの担当にご連絡ください。</p></div>';
+
+    if (locked) {
+      var row = function (label, val) { return '<dt>' + esc(label) + '</dt><dd>' + (val == null || val === '' ? '—' : esc(val)) + '</dd>'; };
+      app.innerHTML = header() + homeBtn() + head +
+        '<div class="card" style="margin-top:12px"><h2>お客様・電気のご利用状況</h2><dl class="dl">' +
+        row('お客様名', s.client_name) + row('フリガナ', s.client_kana) + row('郵便番号', s.postal_code) + row('住所', s.address) +
+        row('電話', s.client_phone) + row('メール', s.client_email) + row('契約日', s.contract_date ? dt(s.contract_date) : '') +
+        row('施工の希望時期', s.desired_period) + row('電力会社', s.power_company) + row('電力プラン', s.power_plan) +
+        row('使用量(1カ月)', s.usage_kwh == null ? '' : Number(s.usage_kwh).toLocaleString('ja-JP') + ' kWh') +
+        row('電気料金(1カ月)', s.bill_amount == null ? '' : Number(s.bill_amount).toLocaleString('ja-JP') + ' 円') +
+        row('電気料金明細', (s.bill_paths || []).length + '件') + row('メモ', s.note) + '</dl></div>' +
+        '<div style="margin-top:20px"><a class="btn block" href="#/switch">案件登録の一覧へ</a></div>' + homeBtn();
+      bindHeader();
+      return;
+    }
+
+    var st = { paths: (s.bill_paths || []).slice() };
+    app.innerHTML = header() + homeBtn() + head +
+      '<form id="sf" class="card" style="margin-top:12px" novalidate>' +
+      '<h2>お客様</h2>' +
+      '<label class="field"><span>お客様名(会社名または氏名) *' + auto('client_name', s.lead_client_name) + '</span><input name="client_name" type="text" maxlength="100" autocomplete="off" value="' + v('client_name') + '"></label>' +
+      '<label class="field"><span>お客様名(フリガナ) *</span><input name="client_kana" type="text" maxlength="100" autocomplete="off" placeholder="例: ヤマダ タロウ" value="' + v('client_kana') + '"></label>' +
+      '<div class="grid2"><label class="field"><span>郵便番号 *</span><input name="postal_code" type="text" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="例: 531-0072" value="' + v('postal_code') + '"></label>' +
+      '<label class="field"><span>お客様の電話番号' + auto('client_phone', s.lead_phone) + '</span><input name="client_phone" type="text" inputmode="tel" maxlength="30" autocomplete="off" value="' + v('client_phone') + '"></label></div>' +
+      '<label class="field"><span>設置場所の住所 *' + auto('address', s.lead_address) + '</span><input name="address" type="text" maxlength="200" autocomplete="off" value="' + v('address') + '"></label>' +
+      '<label class="field"><span>お客様のメールアドレス *</span><input name="client_email" type="email" inputmode="email" maxlength="100" autocomplete="off" autocapitalize="none" value="' + v('client_email') + '"></label>' +
+      '<div class="grid2"><label class="field"><span>契約日</span><input name="contract_date" type="date" style="min-width:0;max-width:100%" value="' + v('contract_date') + '"></label>' +
+      '<label class="field"><span>施工の希望時期</span><input name="desired_period" type="text" maxlength="100" placeholder="例: 1月中" value="' + v('desired_period') + '"></label></div>' +
+      '<h2 style="margin-top:12px">現在の電気のご利用状況</h2>' +
+      '<label class="field"><span>ご利用中の電力会社名 *</span><input name="power_company" type="text" maxlength="100" placeholder="例: 関西電力" value="' + v('power_company') + '"></label>' +
+      '<label class="field"><span>ご利用中の電力プラン名 *</span><input name="power_plan" type="text" maxlength="100" placeholder="例: 従量電灯B" value="' + v('power_plan') + '"></label>' +
+      '<div class="grid2"><label class="field"><span>直近1カ月の使用量(kWh) *</span><input name="usage_kwh" type="text" inputmode="decimal" maxlength="12" autocomplete="off" value="' + v('usage_kwh') + '"></label>' +
+      '<label class="field"><span>直近1カ月の電気料金(円) *</span><input name="bill_amount" type="text" inputmode="numeric" maxlength="12" autocomplete="off" value="' + v('bill_amount') + '"></label></div>' +
+      '<div class="field"><span style="display:block;font-weight:700;margin-bottom:4px">電気料金明細(最新のもの) *</span>' +
+      '<div id="bills"></div>' +
+      '<input id="bill_files" type="file" accept="image/*,application/pdf" multiple style="max-width:100%">' +
+      '<p class="small muted">写真かPDFを、合計' + MAX_BILLS + '件まで添付できます(提出には1件以上必要です)。</p></div>' +
+      '<label class="field"><span>メモ(お客様の要望、設置場所の状況など)</span><textarea name="note" rows="3" maxlength="1000">' + v('note') + '</textarea></label>' +
+      '<div class="acts sw-acts"><button class="btn ghost" id="draft" type="button">下書き保存</button><button class="btn primary" id="submit" type="submit">提出する</button></div>' +
+      '</form>' +
+      '<div style="margin-top:20px"><a class="btn block" href="#/switch">案件登録の一覧へ</a></div>' + homeBtn();
+    bindHeader();
+
+    var f = document.getElementById('sf');
+    var fileInput = document.getElementById('bill_files');
+    function drawBills() {
+      var box = document.getElementById('bills');
+      box.innerHTML = st.paths.map(function (p, i) {
+        return '<div class="row between" style="margin-bottom:6px"><span class="chip ok">添付済み ' + (i + 1) + (/\.pdf$/.test(p) ? '(PDF)' : '(写真)') + '</span>' +
+          '<button type="button" class="btn small ghost" data-rm="' + i + '">外す</button></div>';
+      }).join('');
+      Array.prototype.forEach.call(box.querySelectorAll('[data-rm]'), function (b) {
+        b.addEventListener('click', function () { if (saving) return; st.paths.splice(Number(b.getAttribute('data-rm')), 1); drawBills(); });
+      });
+    }
+    drawBills();
+    fileInput.addEventListener('change', function () {
+      if (st.paths.length + fileInput.files.length > MAX_BILLS) {
+        toast('添付は合計' + MAX_BILLS + '件までです。不要なものを「外す」か、選び直してください', true); fileInput.value = '';
+      }
+    });
+
+    var saving = false;
+    var btnD = document.getElementById('draft'), btnS = document.getElementById('submit');
+    function setSaving(on, which) {
+      saving = on; btnD.disabled = on; btnS.disabled = on;
+      btnD.textContent = on && which === 'draft' ? '保存中…' : '下書き保存';
+      btnS.textContent = on && which === 'submit' ? '送信中…' : '提出する';
+    }
+    function collect() {
+      var g = function (n) { return f.elements[n].value.normalize('NFKC').trim(); };
+      return { client_name: g('client_name'), client_kana: g('client_kana'), postal_code: g('postal_code'), address: g('address'),
+        client_phone: g('client_phone'), client_email: g('client_email'), contract_date: f.elements.contract_date.value,
+        desired_period: g('desired_period'), power_company: g('power_company'), power_plan: g('power_plan'),
+        usage_kwh: g('usage_kwh').replace(/,/g, ''), bill_amount: g('bill_amount').replace(/[,円]/g, ''), note: f.elements.note.value.trim() };
+    }
+    // 画面側の確認(DB側 kouji.switch_clean でも同じ確認をする)
+    function check(d, submit, nFiles) {
+      if (!d.client_name) return 'お客様名を入力してください';
+      if (d.address.length < 5) return '設置場所の住所を番地まで入力してください';
+      var zip = d.postal_code.replace(/[^0-9]/g, '');
+      if (d.postal_code && zip.length !== 7) return '郵便番号は7桁の数字で入力してください';
+      if (d.client_phone) { var pd = d.client_phone.replace(/[^0-9]/g, ''); if (pd.length < 10 || pd.length > 11) return '電話番号は市外局番から10〜11桁で入力してください'; }
+      if (d.client_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.client_email)) return 'メールアドレスを正しく入力してください';
+      if (d.usage_kwh && !/^\d{1,9}(\.\d{1,2})?$/.test(d.usage_kwh)) return '直近1カ月の使用量は数字で入力してください';
+      if (d.bill_amount && !/^\d{1,9}(\.\d{1,2})?$/.test(d.bill_amount)) return '直近1カ月の電気料金は数字で入力してください';
+      if (st.paths.length + nFiles > MAX_BILLS) return '添付は合計' + MAX_BILLS + '件までです';
+      if (!submit) return null;
+      if (!d.client_kana) return 'お客様名のフリガナを入力してください';
+      if (!zip) return '郵便番号を入力してください';
+      if (!d.client_email) return 'お客様のメールアドレスを入力してください';
+      if (!d.power_company) return 'ご利用中の電力会社名を入力してください';
+      if (!d.power_plan) return 'ご利用中の電力プラン名を入力してください';
+      if (!d.usage_kwh) return '直近1カ月の使用量を入力してください';
+      if (!d.bill_amount) return '直近1カ月の電気料金を入力してください';
+      if (st.paths.length + nFiles < 1) return '電気料金明細(写真かPDF)を1件以上添付してください';
+      return null;
+    }
+    function save(submit) {
+      if (saving) return; // 二重押し防止
+      var d = collect(), files = Array.prototype.slice.call(fileInput.files || []);
+      var err = check(d, submit, files.length);
+      if (err) { toast(err, true); return; }
+      if (submit && !confirm('「' + d.client_name + '」様の申込情報を提出します。よろしいですか?')) return;
+      setSaving(true, submit ? 'submit' : 'draft');
+      // 添付を先に送る。送れたものはすぐ添付済みに移す(保存に失敗してやり直しても、同じファイルを二重に送らない)
+      var chain = Promise.resolve();
+      files.forEach(function (file) {
+        chain = chain.then(function () { return uploadBill(file); }).then(function (path) { st.paths.push(path); });
+      });
+      chain.then(function () {
+        fileInput.value = ''; drawBills();
+        d.bill_paths = st.paths.slice();
+        return api.switchSave(leadId, d, submit);
+      }).then(function (res) {
+        if (submit) { toast('提出しました。メディコムが内容を確認します'); go('#/switch'); return; }
+        toast('下書きを保存しました');
+        renderSwitch(leadId, res);
+      }).catch(function (e) {
+        setSaving(false); drawBills();
+        if (e && (e.message === 'type' || e.message === 'big')) { toast('添付できるのは、10MBまでの写真(JPEG・PNG)かPDFです', true); return; }
+        if (e && e.message === 'upload') { toast('添付ファイルを送れませんでした。電波の良い場所でもう一度お試しください', true); return; }
+        onError(e, '保存できませんでした。入力内容をご確認ください');
+      });
+    }
+    btnD.addEventListener('click', function () { save(false); });
+    f.addEventListener('submit', function (ev) { ev.preventDefault(); save(true); });
+  }
+
+  // 電気料金明細: agents/portal.html と同じく agent-bills/bills/ へ anon で送る(閲覧はオーナーのみ)
+  // 画像は長辺1800pxのJPEGに縮小。PDFはそのまま(10MBまで)
+  function prepareBill(file) {
+    return new Promise(function (resolve, reject) {
+      if (file.type === 'application/pdf') {
+        if (file.size > 10 * 1024 * 1024) { reject(new Error('big')); return; }
+        resolve({ blob: file, ext: 'pdf', type: 'application/pdf' }); return;
+      }
+      if (!/^image\//.test(file.type)) { reject(new Error('type')); return; }
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var max = 1800, w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { b ? resolve({ blob: b, ext: 'jpg', type: 'image/jpeg' }) : reject(new Error('type')); }, 'image/jpeg', 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('type')); };
+      img.src = url;
+    });
+  }
+  function uploadBill(file) {
+    return prepareBill(file).then(function (p) {
+      var path = 'bills/' + uuid() + '.' + p.ext;
+      return fetch(API + '/storage/v1/object/agent-bills/' + path, {
+        method: 'POST',
+        headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': p.type, 'x-upsert': 'false' },
+        body: p.blob
+      }).then(function (r) {
+        if (!r.ok) throw new Error('upload');
+        return path;
+      }, function () { throw new Error('upload'); });
+    });
+  }
+
+  // =====================================================================
+  // 施工写真(施工店権限。index.html の請負会社の画面と同じ流れ)
+  //   自分の施工案件一覧 → 案件詳細 → 必要写真ごとに撮影・送信
+  //   送信: kj_agency_prepare_photo で保存先を受け取る → kouji-photos へ anon で送る(その保存先だけ許可) → kj_agency_register_photo
+  // =====================================================================
+  function projStatusChip(p) {
+    if (p.locked) return '<span class="chip ok">完了</span>';
+    return '<span class="chip ' + (p.status === '完工' ? 'ok' : 'accent') + '">' + esc(p.status || '') + '</span>';
+  }
+  function fmtMd(d) { if (!d) return ''; var p = String(d).split('-'); return p.length === 3 ? Number(p[1]) + '/' + Number(p[2]) : d; }
+  function viewPhotos() {
+    if (mode === 'owner') { location.href = 'index.html'; return; }
+    var my = ++navSeq;
+    var title = '<h1>施工写真</h1><p class="sub">現場を選んで、項目ごとに写真を送ってください。</p>';
+    app.innerHTML = header() + homeBtn() + title + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    bindHeader();
+    rpc('kj_agency_my_projects', { p_token: token }).then(function (list) {
+      if (my !== navSeq) return;
+      var html = header() + homeBtn() + title;
+      if (!list || !list.length) {
+        html += '<div class="card"><p style="margin:0">担当の施工案件はまだありません。<br>メディコムからの連絡をお待ちください。</p></div>';
+      } else {
+        list.forEach(function (p) {
+          var pct = p.required ? Math.round(100 * p.done / p.required) : 0;
+          html += '<a class="card proj" href="#/photos/' + esc(p.id) + '">' +
+            '<div class="hd"><div class="name">' + esc(p.name) + '</div>' + projStatusChip(p) + '</div>' +
+            '<div class="addr" style="overflow-wrap:anywhere">' + esc(p.address || '') + '</div>' +
+            '<div class="bar' + (p.done >= p.required ? ' done' : '') + '" role="progressbar" aria-valuemin="0" aria-valuemax="' + p.required + '" aria-valuenow="' + p.done + '" aria-label="写真の進み具合"><i style="width:' + pct + '%"></i></div>' +
+            '<div class="meta"><span>写真 ' + p.done + ' / ' + p.required + ' 項目</span><span>' + (p.end_date ? '完工予定 ' + fmtMd(p.end_date) : '') + '</span></div>' +
+            '</a>';
+        });
+      }
+      html += '<div style="margin-top:20px">' + homeBtn() + '</div>';
+      app.innerHTML = html; bindHeader();
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      onError(e, '読み込めませんでした');
+      if (!mode || location.hash !== '#/photos') return;
+      app.innerHTML = header() + homeBtn() + title + '<div class="notice bad">読み込めませんでした。</div><button class="btn block" id="rl" type="button">もう一度読み込む</button>';
+      bindHeader(); document.getElementById('rl').addEventListener('click', viewPhotos);
+    });
+  }
+  function viewPhotoDetail(id) {
+    if (mode === 'owner') { location.href = 'index.html#/p/' + id; return; }
+    var my = ++navSeq;
+    app.innerHTML = header() + homeBtn() + '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
+    bindHeader();
+    rpc('kj_agency_project_detail', { p_token: token, p_project_id: id }).then(function (d) {
+      if (my !== navSeq) return;
+      renderPhotoDetail(d);
+    }).catch(function (e) {
+      if (my !== navSeq) return;
+      if (isAgencyExpired(e) || (e && e.code === '42501')) { onError(e); return; }
+      app.innerHTML = header() + homeBtn() + '<div class="notice bad">この現場は表示できません。</div><a class="btn block" href="#/photos">現場一覧へ戻る</a>';
+      bindHeader();
+    });
+  }
+  function renderPhotoDetail(d) {
+    var reqs = d.requirements || [];
+    var done = reqs.filter(function (r) { return r.count > 0; }).length;
+    var html = header() + homeBtn() +
+      '<p><a href="#/photos" class="btn ghost small">← 現場一覧</a></p>' +
+      '<h1 style="overflow-wrap:anywhere">' + esc(d.name) + '</h1><p class="sub" style="overflow-wrap:anywhere">' + esc(d.address || '') + '</p>' +
+      (d.locked ? '<div class="notice ok">この案件は完了しています。写真の追加・差し替えはできません。</div>' : '') +
+      '<div class="card stack"><div class="row between"><b>撮影の進み具合</b><span class="chip ' + (done === reqs.length ? 'ok' : 'accent') + '">' + done + ' / ' + reqs.length + ' 項目</span></div>' +
+      '<div class="bar' + (done === reqs.length ? ' done' : '') + '"><i style="width:' + (reqs.length ? Math.round(100 * done / reqs.length) : 0) + '%"></i></div>' +
+      (done === reqs.length ? '<div class="notice ok" style="margin:0">すべての写真がそろいました。ありがとうございます。</div>'
+        : '<div class="small muted">撮り忘れがないよう、順番に撮影してください。</div>') +
+      '</div><div style="margin-top:14px">';
+    reqs.forEach(function (r) {
+      var n = Number(r.count || 0);
+      html += '<section class="req' + (n ? ' done' : '') + '">' +
+        '<div class="head"><span class="mark" aria-hidden="true">' + (n ? '✓' : esc(r.sort)) + '</span>' +
+        '<span class="label">' + esc(r.label) + '</span>' +
+        '<span class="chip ' + (n ? 'ok' : '') + '">' + (n ? n + '枚' : '未撮影') + '</span></div>' +
+        (n && r.last_at ? '<div class="small muted" style="margin-top:6px">送信済み(最終 ' + dt(r.last_at) + ')</div>' : '') +
+        (d.locked ? '' : '<div class="shoot"><label class="btn ' + (n ? '' : 'primary') + ' block" data-pick="' + esc(r.id) + '">📷 ' + (n ? '写真を追加する' : '撮影・選択する') +
+          '<input type="file" accept="image/*" multiple data-file="' + esc(r.id) + '"></label></div>') +
+        '</section>';
+    });
+    html += '</div><div style="margin-top:20px">' + homeBtn() + '</div>';
+    app.innerHTML = html; bindHeader();
+    Array.prototype.forEach.call(app.querySelectorAll('input[data-file]'), function (inp) {
+      inp.addEventListener('change', function () {
+        var files = Array.prototype.slice.call(inp.files || []);
+        inp.value = '';
+        if (files.length) sendFiles(d.id, Number(inp.getAttribute('data-file')), files);
+      });
+    });
+  }
+  // 写真の縮小(長辺1600px・JPEG)。index.html と同じ
+  function decode(file) {
+    if (window.createImageBitmap) {
+      return createImageBitmap(file, { imageOrientation: 'from-image' }).catch(function () { return viaImg(file); });
+    }
+    return viaImg(file);
+  }
+  function viaImg(file) {
+    return new Promise(function (res, rej) {
+      var u = URL.createObjectURL(file), i = new Image();
+      i.onload = function () { URL.revokeObjectURL(u); res(i); };
+      i.onerror = function () { URL.revokeObjectURL(u); rej(new Error('decode')); };
+      i.src = u;
+    });
+  }
+  function toJpeg(file) {
+    return decode(file).then(function (bmp) {
+      var w = bmp.width || bmp.naturalWidth, h = bmp.height || bmp.naturalHeight;
+      var sc = Math.min(1, 1600 / Math.max(w, h));
+      var c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(w * sc)); c.height = Math.max(1, Math.round(h * sc));
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      if (bmp.close) bmp.close();
+      return new Promise(function (res, rej) {
+        c.toBlob(function (b) { b ? res(b) : rej(new Error('encode')); }, 'image/jpeg', 0.82);
+      });
+    });
+  }
+  function uploadPhoto(projectId, reqId, blob) {
+    return rpc('kj_agency_prepare_photo', { p_token: token, p_project_id: projectId, p_requirement_id: reqId }).then(function (r) {
+      var path = r && r.path;
+      if (!path) throw new Error('upload');
+      return fetch(API + '/storage/v1/object/kouji-photos/' + path.split('/').map(encodeURIComponent).join('/'), {
+        method: 'POST',
+        headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'image/jpeg', 'x-upsert': 'false' },
+        body: blob
+      }).then(function (u) {
+        if (!u.ok) { var e = new Error('storage'); e.status = u.status; throw e; }
+        return rpc('kj_agency_register_photo', { p_token: token, p_project_id: projectId, p_requirement_id: reqId, p_path: path });
+      });
+    });
+  }
+  function setBusy(on, label) {
+    busy = on;
+    Array.prototype.forEach.call(app.querySelectorAll('label[data-pick]'), function (l) {
+      l.style.opacity = on ? '.55' : ''; l.style.pointerEvents = on ? 'none' : '';
+    });
+    var el = document.getElementById('sending');
+    if (on) {
+      if (!el) { el = document.createElement('div'); el.id = 'sending'; el.className = 'notice warn'; el.setAttribute('role', 'status'); app.insertBefore(el, app.children[1] || null); }
+      el.innerHTML = '<span class="spinner" aria-hidden="true"></span> ' + esc(label || '送信中…') + ' <b>画面を閉じずにお待ちください</b>';
+    } else if (el) { el.remove(); }
+  }
+  function sendFiles(projectId, reqId, files) {
+    if (busy) return;
+    var ok = 0, fail = 0, expired = false, stopMsg = null, i = 0;
+    setBusy(true, '送信中 (1/' + files.length + ')');
+    function next() {
+      if (i >= files.length || expired || stopMsg) return Promise.resolve();
+      var idx = i++;
+      setBusy(true, '送信中 (' + (idx + 1) + '/' + files.length + ')');
+      return toJpeg(files[idx]).then(function (b) { return uploadPhoto(projectId, reqId, b); })
+        .then(function () { ok++; })
+        .catch(function (e) {
+          fail++;
+          if (isAgencyExpired(e)) expired = true;
+          // 権限・完了済み・保存先の不備は、残りも同じ結果になるので止める
+          else if (e && (e.code === '42501' || e.code === 'P0001' || e.code === '54000') && e.message) stopMsg = e.message;
+          else if (e && e.message === 'storage' && (e.status === 400 || e.status === 401 || e.status === 403)) stopMsg = '写真を保存できませんでした(保存の権限がありません)。メディコムにご連絡ください';
+        })
+        .then(next);
+    }
+    next().then(function () {
+      setBusy(false);
+      if (expired) { onError({ code: '28000' }); return; }
+      if (stopMsg) toast((ok ? ok + '枚を送信しました。' : '') + stopMsg, true);
+      else if (ok) toast(ok + '枚を送信しました' + (fail ? '(' + fail + '枚は失敗)' : ''));
+      else toast('送信できませんでした。電波の良い場所でもう一度お試しください', true);
+      viewPhotoDetail(projectId);
+    });
+  }
+
+  // =====================================================================
+  // ルーティング(#/ ホーム、#/leads 商談、#/switch 案件登録、#/switch/<商談id>、#/photos 施工写真、#/photos/<案件id>)
+  // =====================================================================
+  function route() {
+    if (mode !== 'owner') {
+      if (!token) { mode = null; viewLogin(); return; }
+      mode = 'agency';
+    }
+    closeDialog();
+    var h = location.hash, m;
+    if (h === '#/leads') viewLeads();
+    else if (h === '#/switch') viewSwitchList();
+    else if ((m = /^#\/switch\/([0-9a-f-]{36})$/i.exec(h))) viewSwitch(m[1]);
+    else if (h === '#/photos') viewPhotos();
+    else if ((m = /^#\/photos\/([0-9a-f-]{36})$/i.exec(h))) viewPhotoDetail(m[1]);
+    else viewHome();
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', function () { if (!busy && mode) route(); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && !busy && mode) route(); });
+  window.addEventListener('beforeunload', function (e) { if (busy) { e.preventDefault(); e.returnValue = ''; } });
+
+  // 起動: オーナーのセッションがあればオーナーモード。なければ従来どおり(代理店のログイン or ログイン画面)
   function boot() {
-    if (!hasOwnerSessionHint()) { startAgency(); return; }
+    if (!hasOwnerSessionHint()) { route(); return; }
     app.innerHTML = '<p><span class="spinner" aria-hidden="true"></span> 読み込み中…</p>';
     loadSb().then(function (c) { return c.auth.getSession(); }).then(function (r) {
       if (!r || !r.data || !r.data.session) return false;
       return checkOwner();
     }).then(function (ok) {
-      if (ok) { mode = 'owner'; viewMain(); } else { startAgency(); }
-    }, function () { startAgency(); });
+      if (ok) mode = 'owner';
+      route();
+    }, function () { route(); });
   }
   boot();
 })();

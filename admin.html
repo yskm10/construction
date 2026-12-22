@@ -28,7 +28,8 @@
   function statusCls(s) { return s === '完了' ? 'ok' : (s === '完工' ? 'accent' : (s === '請求中' ? 'warn' : '')); }
   var state = { projects: [], companies: [], submissions: [], tab: 'projects', filter: '',
     agencies: [], orders: [], reps: [], agErr: null, agFilter: '', orFilter: '要対応',
-    leads: [], salesAgents: [], agLogins: null, leadErr: null, leFilter: '要対応', leQ: '' };
+    leads: [], salesAgents: [], agLogins: null, leadErr: null, leFilter: '要対応', leQ: '',
+    switches: null, projLinks: null };
   var TABS = ['projects', 'submissions', 'leads', 'companies', 'agencies', 'orders'];
   (function () { var h = location.hash.replace('#', ''); if (TABS.indexOf(h) >= 0) state.tab = h; })(); // home.html から admin.html#orders のように開ける
 
@@ -117,20 +118,26 @@
   // ---- 読み込み ----
   // 代理店・発注のデータ。失敗しても(=DBの準備前でも)既存のタブは使えるように、エラーは state.agErr に入れるだけ
   function loadAgency() {
-    return Promise.all([sb.rpc('kj_admin_agencies'), sb.rpc('kj_admin_agency_orders'), sb.rpc('kj_admin_sales_reps')]).then(function (rs) {
+    return Promise.all([sb.rpc('kj_admin_agencies'), sb.rpc('kj_admin_agency_orders'), sb.rpc('kj_admin_sales_reps'),
+      sb.rpc('kj_admin_project_agency_links')]).then(function (rs) {
       var bad = rs[0].error || rs[1].error || rs[2].error;
       if (bad) { state.agErr = bad; return; }
       state.agErr = null;
       state.agencies = rs[0].data || []; state.orders = rs[1].data || []; state.reps = rs[2].data || [];
+      // 施工案件と代理店の紐付け(migrations/007)。未実行なら null(案件タブの「代理店施工」欄を出さない)
+      state.projLinks = rs[3].error ? null : (rs[3].data || []);
     }, function (e) { state.agErr = e || { message: 'error' }; });
   }
   // 商談・代理店ログインのデータ(migrations/005)。失敗しても他のタブは使えるように state.leadErr に入れるだけ
   function loadLeads() {
-    return Promise.all([sb.rpc('kj_admin_leads'), sb.rpc('kj_admin_lead_sales_agents'), sb.rpc('kj_admin_agency_logins')]).then(function (rs) {
+    return Promise.all([sb.rpc('kj_admin_leads'), sb.rpc('kj_admin_lead_sales_agents'), sb.rpc('kj_admin_agency_logins'),
+      sb.rpc('kj_admin_switch_requests')]).then(function (rs) {
       var bad = rs[0].error || rs[1].error || rs[2].error;
       if (bad) { state.leadErr = bad; state.agLogins = null; return; }
       state.leadErr = null;
       state.leads = rs[0].data || []; state.salesAgents = rs[1].data || []; state.agLogins = rs[2].data || [];
+      // 案件登録(申込情報。migrations/007)。未実行なら null(商談タブの申込情報の表示を出さない)
+      state.switches = rs[3].error ? null : (rs[3].data || []);
     }, function (e) { state.leadErr = e || { message: 'error' }; state.agLogins = null; });
   }
   function loadAll() {
@@ -290,6 +297,7 @@
         '<div class="row between"><b style="font-size:17px">' + esc(p.name) + '</b><span class="chip ' + statusCls(p.status) + '">' + esc(p.status) + '</span></div>' +
         '<div class="small muted">' + esc(p.address || '') + (p.client_name ? ' / ' + esc(p.client_name) : '') + '</div>' +
         '<div class="small" style="margin-top:6px">請負会社: <b>' + esc(p.company_name || '未設定') + '</b></div>' +
+        (projLink(p.id) && projLink(p.id).agency_id ? '<div class="small" style="overflow-wrap:anywhere">代理店施工: <b>' + esc(projLink(p.id).agency_name || '') + '</b></div>' : '') +
         '<dl class="dl"><dt>請負金額</dt><dd class="money">' + yen(p.contract_amount) + '</dd>' +
         '<dt>工事代金(請求)</dt><dd class="money">' + yen(p.billing_amount) + '</dd>' +
         '<dt>入金日</dt><dd>' + (p.payment_in_date ? dt(p.payment_in_date) : (p.billing_amount ? '<span class="chip warn">入金待ち</span>' : '—')) + '</dd>' +
@@ -315,6 +323,18 @@
   function openDialog(html) { dlg.innerHTML = html; bindInputs(dlg); if (!dlg.open) dlg.showModal(); }
   function closeDialog() { if (dlg.open) dlg.close(); }
 
+  // 施工案件 → 施工する代理店(代理店施工)。migrations/007
+  function projLink(id) { return (state.projLinks || []).filter(function (x) { return x.project_id === id; })[0] || null; }
+  function projAgencyField(id) {
+    if (!state.projLinks) return '';
+    if (!id) return '<p class="small muted">代理店施工(代理店が施工写真を送る)の設定は、案件を保存した後に「編集」から行えます。</p>';
+    var cur = (projLink(id) || {}).agency_id || '';
+    var ags = (state.agencies || []).filter(function (a) { return a.status === '有効' || a.id === cur; });
+    return '<label class="field"><span>代理店施工(写真を送る代理店。施工店権限のある代理店の施工写真画面に出ます)</span><select name="agency_id"><option value="">なし(代理店施工ではない)</option>' +
+      ags.map(function (a) {
+        return '<option value="' + esc(a.id) + '"' + (a.id === cur ? ' selected' : '') + '>' + esc(a.name) + (a.can_install ? '' : '(施工店権限なし)') + (a.status === '有効' ? '' : '(' + esc(a.status) + ')') + '</option>';
+      }).join('') + '</select></label>';
+  }
   function editProject(id) {
     var p = id ? state.projects.filter(function (x) { return x.id === id; })[0] : {};
     p = p || {};
@@ -328,6 +348,7 @@
       '<label class="field"><span>完工予定日</span><input type="date" name="end_date" value="' + esc(p.end_date) + '"></label></div>' +
       '<label class="field"><span>請負会社(写真を送る会社)</span><select name="company_id"><option value="">未設定</option>' +
       companies.map(function (c) { return '<option value="' + esc(c.id) + '"' + (p.company_id === c.id ? ' selected' : '') + '>' + esc(c.name) + (c.active ? '' : '(無効)') + '</option>'; }).join('') + '</select></label>' +
+      projAgencyField(id) +
       '<div class="grid2"><label class="field"><span>請負金額(見積)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="contract_amount" value="' + esc(p.contract_amount == null ? '' : p.contract_amount) + '" placeholder="例 500000"></label>' +
       '<label class="field"><span>工事代金(客先請求分)</span><input type="text" inputmode="numeric" data-money autocomplete="off" name="billing_amount" value="' + esc(p.billing_amount == null ? '' : p.billing_amount) + '" placeholder="例 900000"></label></div>' +
       '<div class="grid2"><label class="field"><span>入金日</span><input type="date" name="payment_in_date" value="' + esc(p.payment_in_date) + '"></label>' +
@@ -347,11 +368,19 @@
       };
       if (g('contract_amount') && obj.contract_amount === '') { toast('請負金額は数字で入力してください', true); return; }
       if (g('billing_amount') && obj.billing_amount === '') { toast('工事代金は数字で入力してください', true); return; }
-      var s = document.getElementById('s'); s.disabled = true; s.textContent = '保存中…';
+      var s = document.getElementById('s'); if (s.disabled) return; s.disabled = true; s.textContent = '保存中…';
+      var agSel = f.elements.agency_id, agNew = agSel ? agSel.value : null, agCur = (projLink(id) || {}).agency_id || '';
       sb.rpc('kj_admin_save_project', { p: obj }).then(function (r) {
         if (r.error) { s.disabled = false; s.textContent = '保存する'; toast('保存できませんでした', true); return; }
-        closeDialog(); toast('保存しました');
-        loadAll().then(render);
+        // 代理店施工の設定が変わったときだけ(migrations/007)
+        var link = id && agSel && agNew !== agCur ? sb.rpc('kj_admin_set_project_agency', { p_project_id: id, p_agency_id: agNew || null }) : Promise.resolve(null);
+        return link.then(function (lr) {
+          closeDialog();
+          if (lr && lr.error) toast('案件は保存しましたが、代理店施工の設定を保存できませんでした', true);
+          else if (lr && lr.data && lr.data.warning) toast('保存しました。' + lr.data.warning, true);
+          else toast('保存しました');
+          loadAll().then(render);
+        });
       });
     });
   }
@@ -570,9 +599,9 @@
         '<dt>累計発注</dt><dd>' + (a.total_units || 0) + '台</dd>' +
         '<dt>最終発注日</dt><dd>' + dt(a.last_order_date) + '</dd>' +
         '<dt>先方担当</dt><dd>' + esc([a.contact_name, a.contact_phone].filter(Boolean).join(' ') || '—') + '</dd>' +
-        '<dt>自社施工</dt><dd>' + (a.can_install === true ? 'できる' : (a.can_install === false ? 'できない' : '未確認')) + '</dd>' +
         (a.sales_area ? '<dt>営業エリア</dt><dd>' + esc(a.sales_area) + '</dd>' : '') +
-        (state.agLogins ? '<dt>商談登録のID</dt><dd>' + loginCell(a.id) + '</dd>' : '') + '</dl>' +
+        (state.agLogins ? '<dt>代理店ページのID</dt><dd>' + loginCell(a.id) + '</dd>' : '') + '</dl>' +
+        permHtml(a) +
         (a.credit_over ? '<div class="notice bad">未入金残高が与信枠を超えています</div>' : '') +
         (a.current_price != null && a.current_price < FLOOR ? '<div class="notice warn">卸単価が100万円未満です。発注のたびに承認が必要です</div>' : '') +
         (a.note ? '<div class="small" style="overflow-wrap:anywhere">メモ: ' + esc(a.note) + '</div>' : '') +
@@ -594,13 +623,47 @@
       on('order', function () { newOrder(id); });
       on('ok', function () { setAgencyStatus(id, '有効'); });
       on('ng', function () { setAgencyStatus(id, '却下'); });
+      bindPerm(el, id);
       on('issue', function () { issueAgencyLogin(id); });
       on('lreset', function () { resetAgencyLogin(id); });
       on('ltoggle', function () { toggleAgencyLogin(id); });
     });
   }
 
-  // ---- 代理店の商談登録ID(agency.html 用。1代理店1ID) ----
+  // ---- 代理店の権限(migrations/007)。代理店と施工店は同じIDの枠で、使える画面を権限で分ける ----
+  //   代理店権限(can_sell)= 商談登録・案件登録 / 施工店権限(can_install)= 施工写真
+  function hasPermCols(a) { return a && typeof a.can_sell === 'boolean'; }
+  function permHtml(a) {
+    if (!hasPermCols(a)) return '<div class="small muted">自社施工: ' + (a.can_install === true ? 'できる' : (a.can_install === false ? 'できない' : '未確認')) + '(権限の設定は migrations/007 の実行後に使えます)</div>';
+    var cb = function (k, label, desc) {
+      return '<label class="row perm" style="flex-wrap:nowrap;align-items:flex-start;gap:10px;margin:0 0 6px;min-height:44px;font-weight:700">' +
+        '<input type="checkbox" data-perm="' + k + '"' + (a[k] ? ' checked' : '') + ' style="width:22px;height:22px;flex:none;margin-top:2px">' +
+        '<span style="min-width:0">' + label + '<br><span class="small muted" style="font-weight:400">' + desc + '</span></span></label>';
+    };
+    return '<div class="perms" style="border-top:1px solid var(--line);padding-top:10px;margin-top:4px">' +
+      '<div class="small muted" style="margin-bottom:6px">代理店ページで使える画面(権限)</div>' +
+      cb('can_sell', '代理店権限', '商談登録・案件登録') + cb('can_install', '施工店権限', '施工写真(案件タブで「代理店施工」にした案件)') +
+      '<button class="btn small primary" data-act="perm" type="button" disabled>権限を保存</button></div>';
+  }
+  function bindPerm(el, id) {
+    var btn = el.querySelector('[data-act=perm]'); if (!btn) return;
+    var a = byId(state.agencies, id);
+    var boxes = el.querySelectorAll('input[data-perm]');
+    var val = function (k) { return el.querySelector('input[data-perm=' + k + ']').checked; };
+    Array.prototype.forEach.call(boxes, function (b) {
+      b.addEventListener('change', function () { btn.disabled = val('can_sell') === a.can_sell && val('can_install') === a.can_install; });
+    });
+    btn.addEventListener('click', function () {
+      if (btn.disabled) return;
+      btn.disabled = true; btn.textContent = '保存中…';
+      sb.rpc('kj_admin_set_agency_permissions', { p_agency_id: id, p_can_sell: val('can_sell'), p_can_install: val('can_install') }).then(function (r) {
+        if (r.error) { btn.disabled = false; btn.textContent = '権限を保存'; toast(errMsg(r.error, '権限を保存できませんでした'), true); return; }
+        toast('権限を保存しました(ログイン中の代理店にも次の操作から反映されます)'); reloadAg();
+      });
+    });
+  }
+
+  // ---- 代理店ページのID(agency.html 用。1代理店1ID) ----
   function loginOf(agencyId) { return (state.agLogins || []).filter(function (x) { return x.agency_id === agencyId; })[0]; }
   function loginCell(agencyId) {
     var l = loginOf(agencyId);
@@ -616,12 +679,12 @@
       '<button class="btn small' + (l.active ? ' danger' : '') + '" data-act="ltoggle" type="button">' + (l.active ? 'IDを無効にする' : 'IDを有効に戻す') + '</button>';
   }
   function agencyCredentials(a, loginId, pw, title) {
-    credentials(a.name, loginId, pw, title, { url: appBase() + 'agency.html', heading: 'メディコム 代理店 商談登録' });
+    credentials(a.name, loginId, pw, title, { url: appBase() + 'agency.html', heading: 'メディコム 代理店ページ' });
   }
   function issueAgencyLogin(id) {
     var a = byId(state.agencies, id); if (!a) return;
-    openDialog('<form id="lf" class="dlg ag" novalidate><h2>商談登録のIDを発行</h2>' +
-      '<p class="small muted">' + esc(a.name) + ' 用のIDです(1代理店に1つ)。代理店はこのIDで商談登録ページ(agency.html)に入り、自分の代理店の商談だけを見られます。</p>' +
+    openDialog('<form id="lf" class="dlg ag" novalidate><h2>代理店ページのIDを発行</h2>' +
+      '<p class="small muted">' + esc(a.name) + ' 用のIDです(1代理店に1つ)。代理店・施工店はこのIDで代理店ページ(agency.html)に入ります。使える画面(商談・案件登録/施工写真)は代理店カードの権限で決まり、自分の代理店のデータだけを見られます。</p>' +
       '<label class="field"><span>ログインID *(英数字・3文字以上)</span><input type="text" name="login_id" data-ascii lang="en" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" style="ime-mode:disabled" value="' + esc((a.code || '').toLowerCase()) + '"></label>' +
       '<p class="small muted">パスワードは、自動で推測されにくいものを作ります。</p>' +
       '<div class="actions"><button class="btn ghost" type="button" id="c">キャンセル</button><button class="btn primary" type="submit" id="s">発行する</button></div></form>');
@@ -685,6 +748,13 @@
     var v = function (k) { return esc(a[k] == null ? '' : a[k]); };
     var inp = function (k, label, extra) { return '<label class="field"><span>' + label + '</span><input type="text" name="' + k + '" value="' + v(k) + '"' + (extra || '') + '></label>'; };
     var ci = a.can_install == null ? '' : String(a.can_install);
+    // 権限(migrations/007)の列がある環境: 新規は権限のチェック欄、編集は代理店カードの「権限を保存」で変える
+    var permMode = (state.agencies || []).some(hasPermCols);
+    var installField = permMode
+      ? (isNew ? '<div class="field"><span style="display:block;font-weight:700;margin-bottom:4px">権限(代理店ページで使える画面)</span>' +
+          '<label class="row" style="flex-wrap:nowrap;gap:10px;min-height:44px;font-weight:700"><input type="checkbox" name="perm_sell" checked style="width:22px;height:22px;flex:none"> 代理店権限(商談登録・案件登録)</label>' +
+          '<label class="row" style="flex-wrap:nowrap;gap:10px;min-height:44px;font-weight:700"><input type="checkbox" name="perm_install" style="width:22px;height:22px;flex:none"> 施工店権限(施工写真)</label></div>' : '')
+      : '<label class="field"><span>自社施工</span><select name="can_install"><option value=""' + (ci === '' ? ' selected' : '') + '>未確認</option><option value="true"' + (ci === 'true' ? ' selected' : '') + '>できる</option><option value="false"' + (ci === 'false' ? ' selected' : '') + '>できない</option></select></label>';
     openDialog('<form id="af" class="dlg ag" novalidate><h2>' + (isNew ? '代理店を追加' : '代理店を編集') + '</h2>' +
       inp('name', '会社名 *', ' required') +
       '<div class="grid2">' + inp('name_kana', 'フリガナ') + inp('representative', '代表者') + '</div>' +
@@ -692,8 +762,7 @@
       inp('address', '住所') + inp('email', 'メールアドレス', ' inputmode="email" autocapitalize="none"') +
       '<div class="grid2">' + inp('contact_name', '先方の担当者') + inp('contact_phone', '担当者の携帯', ' inputmode="tel"') + '</div>' +
       inp('contact_email', '担当者のメール', ' inputmode="email" autocapitalize="none"') +
-      '<div class="grid2">' + inp('sales_area', '営業エリア') +
-      '<label class="field"><span>自社施工</span><select name="can_install"><option value=""' + (ci === '' ? ' selected' : '') + '>未確認</option><option value="true"' + (ci === 'true' ? ' selected' : '') + '>できる</option><option value="false"' + (ci === 'false' ? ' selected' : '') + '>できない</option></select></label></div>' +
+      (permMode ? inp('sales_area', '営業エリア') + installField : '<div class="grid2">' + inp('sales_area', '営業エリア') + installField + '</div>') +
       '<div class="grid2"><label class="field"><span>担当営業マン</span><select name="rep_id">' + repOptions(a.rep_id) + '</select></label>' +
       '<label class="field"><span>状態</span><select name="status">' + AG_STATUSES.map(function (s) { return '<option' + (a.status === s ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label></div>' +
       '<div class="grid2"><label class="field"><span>支払条件</span><select name="payment_terms"><option' + (a.payment_terms === '前金' ? ' selected' : '') + '>前金</option><option' + (a.payment_terms === '売掛' ? ' selected' : '') + '>売掛</option></select></label>' +
@@ -711,8 +780,12 @@
       ['name', 'name_kana', 'representative', 'postal_code', 'address', 'phone', 'email', 'contact_name', 'contact_phone', 'contact_email',
         'sales_area', 'can_install', 'rep_id', 'status', 'payment_terms', 'note'].forEach(function (k) { p[k] = g(k); });
       p.credit_limit = num(g('credit_limit'));
+      if (permMode) {
+        // 施工店権限は既存の保存関数では変えない(今の値をそのまま送る)。新規はチェック欄の値
+        p.can_install = isNew ? String(!!f.elements.perm_install.checked) : (a.can_install == null ? '' : String(a.can_install));
+      }
       if (isNew) { p.unit_price = num(g('unit_price')); if (p.unit_price !== '' && Number(p.unit_price) <= 0) { toast('卸単価は1円以上にしてください', true); return; } }
-      var s = document.getElementById('s'); s.disabled = true;
+      var s = document.getElementById('s'); if (s.disabled) return; s.disabled = true;
       var send = function (allowDup) {
         p.allow_duplicate = allowDup;
         sb.rpc('kj_admin_save_agency', { p: p }).then(function (r) {
@@ -720,7 +793,14 @@
             if (confirm('同じ電話番号の代理店がすでにあります: ' + (r.error.details || '') + '\n重複を承知で保存しますか?')) { send(true); return; }
             s.disabled = false; return;
           }
-          done(r, '保存しました' + (r.data && r.data.code && (isNew || !a.code) ? '(代理店コード ' + r.data.code + ')' : ''), '保存できませんでした', s);
+          var msg = '保存しました' + (r.data && r.data.code && (isNew || !a.code) ? '(代理店コード ' + r.data.code + ')' : '');
+          if (!r.error && isNew && permMode && r.data && r.data.id) {
+            // 新規: 代理店権限(can_sell)は既存の保存関数に無いので、続けて権限を保存する
+            sb.rpc('kj_admin_set_agency_permissions', { p_agency_id: r.data.id, p_can_sell: !!f.elements.perm_sell.checked, p_can_install: !!f.elements.perm_install.checked })
+              .then(function (pr) { done({ data: r.data, error: null }, pr.error ? msg + '。権限は保存できませんでした(代理店カードで設定してください)' : msg, '保存できませんでした', s); });
+            return;
+          }
+          done(r, msg, '保存できませんでした', s);
         });
       };
       send(false);
@@ -1144,10 +1224,14 @@
   function leadDupPending(l) { return l.dup_status === '確認中' && (l.status === '商談中' || l.status === '成約'); }
   function leadApprPending(l) { return !!(l.approval && l.approval.status === '申請中'); }
   function leadExpiring(l) { return l.status === '商談中' && l.days_left != null && Number(l.days_left) <= 7; }
-  function leadTodoCount() { return state.leadErr ? 0 : (state.leads || []).filter(function (l) { return leadDupPending(l) || leadApprPending(l); }).length; }
+  // 案件登録(申込情報。migrations/007): 代理店が成約後に入力・提出 → オーナーが確認済みにする
+  function switchOf(l) { return (state.switches || []).filter(function (s) { return s.lead_id === l.id; })[0] || null; }
+  function switchPending(l) { var s = switchOf(l); return !!(s && s.status === '未確認'); }
+  function leadTodo(l) { return leadDupPending(l) || leadApprPending(l) || switchPending(l); }
+  function leadTodoCount() { return state.leadErr ? 0 : (state.leads || []).filter(leadTodo).length; }
   var LE_FILTERS = [
-    ['要対応', function (l) { return leadDupPending(l) || leadApprPending(l); }],
-    ['重複の確認', leadDupPending], ['価格の承認', leadApprPending], ['切れ間近(7日)', leadExpiring],
+    ['要対応', leadTodo],
+    ['重複の確認', leadDupPending], ['価格の承認', leadApprPending], ['申込の確認', switchPending], ['切れ間近(7日)', leadExpiring],
     ['商談中', function (l) { return l.status === '商談中'; }], ['成約', function (l) { return l.status === '成約'; }],
     ['失注・期限切れ', function (l) { return l.status === '失注' || l.status === '優先権切れ'; }],
     ['すべて', function () { return true; }]
@@ -1249,6 +1333,14 @@
     } else if (ap && ap.status === '承認') {
       h += '<div class="small muted">' + esc(ap.kind) + ': 承認済み(' + ymd(ap.decided_at) + ')</div>';
     }
+    // 申込情報(案件登録)
+    var sw = switchOf(l);
+    if (sw) {
+      var swTxt = sw.status === '未確認' ? '提出済み・未確認(' + ymd(sw.submitted_at) + ' 提出)' : (sw.status === '確認済み' ? '確認済み(' + ymd(sw.confirmed_at) + ')' : '下書き(登録者が入力中)');
+      h += '<div class="notice ' + (sw.status === '未確認' ? 'warn' : (sw.status === '確認済み' ? 'ok' : '')) + '" style="' + (sw.status === '下書き' ? 'border:1px solid var(--line)' : '') + '">' +
+        '<b>申込情報(案件登録)</b>: ' + esc(swTxt) +
+        '<div class="acts"><button class="btn small' + (sw.status === '未確認' ? ' primary' : '') + '" data-act="sw" type="button">' + (sw.status === '未確認' ? '申込情報を確認する' : '申込情報を見る') + '</button></div></div>';
+    }
     h += '<div class="acts"><button class="btn small" data-act="note" type="button">進展メモ</button>' +
       (l.status === '商談中' || l.status === '優先権切れ' ? '<button class="btn small primary" data-act="won" type="button">成約</button><button class="btn small danger" data-act="lost" type="button">失注</button>' : '') +
       '<button class="btn small" data-act="status" type="button">状態を変更</button><button class="btn small" data-act="edit" type="button">編集</button></div>';
@@ -1303,6 +1395,47 @@
       on('lost', function () { leadStatusDialog(l, '失注'); });
       on('status', function () { leadStatusDialog(l, null); });
       on('edit', function () { editLead(l.id); });
+      on('sw', function () { switchDialog(l); });
+    });
+  }
+  // 申込情報の確認(内容・電気料金明細を見て「確認済みにする」)
+  function switchDialog(l) {
+    var s = switchOf(l); if (!s) return;
+    var row = function (label, val) { return '<dt>' + esc(label) + '</dt><dd>' + (val == null || val === '' ? '—' : esc(val)) + '</dd>'; };
+    var paths = s.bill_paths || [];
+    openDialog('<div class="dlg ag"><h2>申込情報(案件登録)</h2>' + leadHead(l) +
+      '<p class="small">状態: <b>' + esc(s.status) + '</b>' + (s.submitted_at ? '(提出 ' + ymd(s.submitted_at) + ')' : '') + (s.confirmed_at ? '(確認 ' + ymd(s.confirmed_at) + ')' : '') + '</p>' +
+      (s.status === '下書き' ? '<div class="notice warn">まだ提出されていません(登録者が入力中)。</div>' : '') +
+      '<dl class="dl">' +
+      row('お客様名', s.client_name) + row('フリガナ', s.client_kana) + row('郵便番号', s.postal_code) + row('住所', s.address) +
+      row('電話', s.client_phone) + row('メール', s.client_email) +
+      '<dt>台数・単価</dt><dd>' + esc(s.quantity) + '台 × ' + manTxt(s.unit_price_man) + '(本体・税別)</dd>' +
+      row('契約日', s.contract_date ? dt(s.contract_date) : '') + row('施工希望', s.desired_period) +
+      row('電力会社', s.power_company) + row('電力プラン', s.power_plan) +
+      row('使用量(1カ月)', s.usage_kwh == null ? '' : Number(s.usage_kwh).toLocaleString('ja-JP') + ' kWh') +
+      row('電気料金(1カ月)', s.bill_amount == null ? '' : Number(s.bill_amount).toLocaleString('ja-JP') + ' 円') +
+      '<dt>電気料金明細</dt><dd id="swbills">' + (paths.length ? '読み込み中…' : '添付なし') + '</dd>' +
+      row('メモ', s.note) + '</dl>' +
+      '<div class="actions"><button class="btn ghost" type="button" id="c">閉じる</button>' +
+      (s.status === '未確認' ? '<button class="btn primary" type="button" id="ok">確認済みにする</button>' : '') + '</div></div>');
+    document.getElementById('c').addEventListener('click', closeDialog);
+    if (paths.length) {
+      sb.storage.from('agent-bills').createSignedUrls(paths, 600).then(function (r) {
+        var el = document.getElementById('swbills'); if (!el) return;
+        var rows = (r && r.data) || [];
+        el.innerHTML = rows.map(function (u, i) {
+          return u.signedUrl ? '<a href="' + esc(u.signedUrl) + '" target="_blank" rel="noopener">明細' + (i + 1) + (/\.pdf$/.test(paths[i]) ? '(PDF)' : '(写真)') + '</a>' : '取得失敗';
+        }).join(' / ') || '取得失敗';
+      }).catch(function () { var el = document.getElementById('swbills'); if (el) el.textContent = '取得失敗'; });
+    }
+    var ok = document.getElementById('ok');
+    if (ok) ok.addEventListener('click', function () {
+      if (ok.disabled) return;
+      ok.disabled = true; ok.textContent = '処理中…';
+      sb.rpc('kj_admin_confirm_switch', { p_id: s.id }).then(function (r) {
+        if (r.error) { ok.textContent = '確認済みにする'; }
+        done(r, '確認済みにしました', '確認済みにできませんでした', ok);
+      });
     });
   }
   function leadHead(l) { return '<p class="small muted">No.' + esc(l.lead_no) + ' / ' + esc(l.client_name) + '様 / ' + esc(regLabel(l)) + '</p>'; }

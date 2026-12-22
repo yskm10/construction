@@ -117,3 +117,23 @@
 - 価格判定：代理店180万円以下→approvals「販売価格180万円以下相談」、営業パートナー200万円未満→「販売価格200万円未満」。どちらも商談・発注は止めない。価格・台数を直すと申請中は取下げて判定し直す
 - 代理店ログイン：kouji.agency_logins / agency_sessions（5回失敗で15分ロック、14日で期限切れ、再発行・無効化で即ログアウト）。IDは「有効」の代理店だけ発行可
 - 発注：agency_order_units.lead_id。発注登録時に商談を選ぶと、未紐付けの台に商談の台数まで紐付け、空の設置先に商談の内容を写す（必須化はまだ）
+
+## 代理店ページのホーム化（2026-12-22 森さん決定、migrations/007_agency_home.sql・agency.html・admin.html）
+
+### 決定事項
+1. 代理店と施工店は同じIDの枠（kouji.agencies / agency_logins、1社1ID）で管理する。権限はオーナーが管理画面の代理店タブで付ける
+   - 代理店権限（can_sell、既定あり）＝商談登録・案件登録
+   - 施工店権限（can_install、既定なし）＝施工写真
+2. 商談が成約になったら、ボタン1つで商談の情報（お客様名・住所・電話・台数・販売価格）が案件登録（申込情報）に自動入力される
+3. シミュレーションは外部URL（https://solar-battery-simulator.vercel.app/company-login）へのリンクカード（新規タブ）
+
+### 実装
+- agency.html：ログイン後はホーム。カード「商談登録・一覧」「案件登録」（代理店権限のとき）、「シミュレーション」（常に）、「施工写真」（施工店権限のとき）。要対応件数（商談中・優先権切れ間近・申込情報の未入力・施工中の案件・写真が足りない案件）をバッジで表示。各画面に大きな「ホームへ戻る」ボタン。画面は #/leads・#/switch・#/switch/<商談id>・#/photos・#/photos/<案件id>
+- オーナーモード：従来どおり全商談が見える。ホームは全カード＋管理画面リンク。施工写真カードは index.html（オーナーモード）を開く
+- 成約ボタン：kj_agency_win_lead で「成約＋申込情報の下書き作成」を1回で行い、そのまま申込情報の入力画面へ。下書きは商談1件に1件（lead_id unique。二重作成しない）。自動入力した項目には「商談から自動入力」の印を出す
+- 申込情報（kouji.agency_switch_requests）：項目は agents/portal.html の案件登録と同じ（フリガナ・郵便番号・メール・電力会社・プラン・使用量・料金・明細最大3件・契約日・施工希望・メモ）。状態は 下書き → 未確認（代理店が提出）→ 確認済み（オーナーが管理画面の商談タブで確認）。提出時だけ portal.html と同じ項目を必須にする。確認済みは代理店から修正不可。台数・販売価格は商談の値を使い、申込画面では変えない。明細は portal.html と同じ agent-bills/bills/ に anon でアップロード
+- 施工写真：施工案件（kouji.projects）に agency_id と construction_type を追加。代理店に出るのは「agency_id＝自分」かつ「construction_type＝代理店施工」の案件だけ。設定は管理画面の案件の編集「代理店施工」欄（kj_admin_set_project_agency）。状態「完了」の案件は写真の追加不可。保存先は既存と同じ <案件id>/<必要写真code>-<uuid>.jpg。請負会社用の Edge Function は使わず、kj_agency_prepare_photo が発行した保存先だけ anon でアップロードできる Storage ポリシー（15分・1回限り）→ kj_agency_register_photo で kouji.photos に登録（uploaded_by は null、agency_id に代理店）。代理店の画面には写真のサムネイルは出さない（枚数と最終送信日のみ）
+- 権限チェック：代理店用RPCは毎回トークンと権限を確認。代理店権限なしで商談・案件登録系、施工店権限なしで写真系を呼ぶと 42501。既存の kj_agency_leads / submit_lead / add_lead_note / report_lead も代理店権限の確認つきに置き換えた
+- 代理店に返すJSONには、卸単価・基準価格・仕入値・取り分・担当営業マン・請負会社・工事金額・他の登録者の情報を入れない
+- 既存の can_install（「自社施工できるか」、null＝未確認）は施工店権限に読み替え。null は「権限なし」にそろえ、true だった代理店は権限ありのまま
+- 管理画面：代理店カードに権限チェックボックス＋「権限を保存」（kj_admin_set_agency_permissions）。商談タブに申込情報の表示・「確認済みにする」（kj_admin_confirm_switch）と絞り込み「申込の確認」

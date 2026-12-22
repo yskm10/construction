@@ -208,4 +208,10 @@ a.home-card:active { transform: translateY(1px); }
 /* 商談: 重複の相手(注意枠の中に並べる) */
 .ag .match { border-top: 1px solid rgba(20, 33, 61, .15); padding: 8px 0 4px; margin-top: 8px; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .ag .match .row b { min-width: 0; overflow-wrap: anywhere; }
+/* 代理店ページ(agency.html): 各画面の「ホームへ戻る」と申込情報フォーム */
+.home-back { min-height: 56px; font-size: 18px; margin: 0 0 16px; }
+.ag .grid2 > *, .ag .field { min-width: 0; }
+.ag .sw-acts .btn { flex: 1 1 140px; }
+.ag a.card.proj { display: block; }
+.ag a.card.proj + a.card.proj { margin-top: 12px; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } .toast { transition: none; } }
