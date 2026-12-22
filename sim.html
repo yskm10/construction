@@ -100,6 +100,9 @@
 .scen dt { color: var(--ink-soft); min-width: 0; }
 .scen dd { margin: 0; text-align: right; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .scen dd.pb { font-size: 18px; color: var(--accent); }
+.scen .big { font-size: 26px; font-weight: 800; color: #c00; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.scen .big small { font-size: 13px; font-weight: 700; }
+.scen .avg { font-size: 15px; font-weight: 800; margin: 2px 0 6px; }
 .neg { color: var(--bad); }
 .rp-cond { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; font-size: 14px; margin: 0; }
 .rp-cond dt { color: var(--ink-soft); white-space: nowrap; }
@@ -135,6 +138,8 @@
   .scen .sh { font-size: 12px; margin-bottom: 2px; }
   .scen dl { font-size: 11px; gap: 1px 6px; }
   .scen dd.pb { font-size: 14px; }
+  .scen .big { font-size: 21px; }
+  .rp-head { display: none; }
   .chart .legend { font-size: 11px; margin-bottom: 3px; }
   .chart .crow { padding: 1px 0; }
   .chart .crow > span { font-size: 11px; }
@@ -183,8 +188,10 @@
   //   'kwh' = 使用量から推計(導入前の料金 = 使用量 × 44.25。入力した料金は使わない)。014 より前の保存分は null(料金・使用量の両方を使っていた)。
   //   累計削減額・差引後・回収年数の方式(cum_method。migrations/015。オーナーが設定、代理店は変えられない):
   //   'manufacturer' = メーカー方式(既定。導入後は初年度の金額で固定、導入しない場合のみ上昇)/ 'symmetric' = 対称前提。
-  //   劣化率(degradation_rate。015。既定 0.00035/年。オーナーが設定): n年目の削減額に (1 − 劣化率)^(n−1) を掛ける(両方式共通)。
-  //   保存時の方式・劣化率は simulations.cum_method / degradation_rate と result の同名の項目。015 より前の保存分は null(対称前提・劣化なし)。
+  //   劣化(degradation_rate。015改訂。既定は倍率1、0で劣化なし。オーナーが設定): メーカー版実測に合わせた経験式で、
+  //   使用量とパターンから決まる「導入後料金の増加」を年々加える(両方式共通)。result.degradation_model='empirical' が印。
+  //   保存時の方式・劣化は simulations.cum_method / degradation_rate と result の同名の項目。015 より前の保存分は null(対称前提・劣化なし)。
+  //   年率だった旧015の保存分は degradation_model が無く、degradation_rate は年率。表示は degTxt(d, empirical) で出し分ける。
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
   var AREAS = ['北海道', '東北', '東京', '中部', '北陸', '関西', '中国', '四国', '九州'];
   var CAPS = [10, 15, 20, 30, 40, 50, 60];
@@ -520,24 +527,29 @@
   //   使用量が未入力・0 の月(料金 > 0)は 料金 ÷ 44.25 で使用量を逆算(010 と同じ)。料金0円の月は導入後も0円
   //   pat が B(昼間在宅型)のときは移行上限を使わない: 導入後 = round(固定費 + Bの単価 × 使用量 − キャンペーン割引)(migrations/013)
   // =====================================================================
-  // 累計削減額・差引後・回収年数の方式と劣化率(migrations/015。kouji.sim_calc_model の p_cum・p_deg と同じ)
-  //   B = 導入前の年額、A = 導入後の年額、S = B − A、r = 上昇率、d = 劣化率、q = 1 − d、g = (1+r) × q
+  // 累計削減額・差引後・回収年数の方式と劣化(migrations/015改訂。kouji.sim_calc_model の p_cum・p_deg と同じ)
+  //   B = 導入前の年額、A = 導入後の年額、S = B − A、r = 上昇率、D = 年間劣化分(経験式。20年合計への加算)
   //   G(x, n) = (x^n − 1) ÷ (x − 1)(x = 1 は n)
-  //   劣化率(両方式共通): n年目の削減額に q^(n−1) を掛ける
-  //   manufacturer(メーカー方式・既定): n年目 = (B × (1+r)^n − A) × q^(n−1)(導入後 A は固定、導入なしの B だけ1年目から上がる)
-  //     n年累計 = B × (1+r) × G(g, n) − A × G(q, n)。回収年数は累計が購入価格に達する年数(二分法。100年で届かなければ null)
-  //   symmetric(対称前提): n年目 = S × g^(n−1)。n年累計 = S × G(g, n)。回収年数 = ln(1 + (g−1) × 購入価格 ÷ S) ÷ ln(g)
-  //   r = 0 はどちらも S × G(q, n)。初年度の金額は方式・劣化率で変わらない
+  //   劣化(両方式共通): n年目の導入後料金に D × (n−1) ÷ 190 を加える。累計からは D × n(n−1) ÷ 2 ÷ 190 を引く
+  //   manufacturer(メーカー方式・既定): 導入後 A は固定(+劣化加算)、導入なしの B だけ1年目から上がる
+  //     n年累計 = B × (1+r) × G(1+r, n) − A × n − 劣化分。回収年数は累計が購入価格に達する年数(二分法。100年で届かなければ null)
+  //   symmetric(対称前提): n年累計 = S × G(1+r, n) − 劣化分
+  //   初年度の金額は方式・劣化で変わらない
   var CUM_METHODS = {
     manufacturer: { name: 'メーカー方式', desc: '導入後の電気料金は初年度の金額で固定し、導入しない場合のみ上昇する前提' },
     symmetric: { name: '対称前提', desc: '導入前・導入後とも同じ上昇率で毎年上がる前提' }
   };
-  var DEFAULT_CUM = 'manufacturer';   // 設定の既定(kouji.sim_settings.cum_method の既定と同じ。劣化率の既定は 0.00035)
+  var DEFAULT_CUM = 'manufacturer';   // 設定の既定(kouji.sim_settings.cum_method の既定と同じ。劣化の倍率の既定は 1)
   // 015 より前の保存分・015 実行前の設定は cum_method が無い = 対称前提(サーバーもそう計算していた)
   function cumMethodOf(x) { return x && x.cum_method === 'manufacturer' ? 'manufacturer' : 'symmetric'; }
-  // 劣化率。無い(015 より前の保存分・015 実行前の設定)は 0 = 劣化なし
+  // 劣化の倍率。無い(015 より前の保存分・015 実行前の設定)は 0 = 劣化なし
   function degOf(x) { var d = x && x.degradation_rate != null ? Number(x.degradation_rate) : 0; return d > 0 ? d : 0; }
-  function degTxt(d) { return d > 0 ? '倍率' + String(Math.round(d * 100) / 100) : 'なし'; }
+  // 劣化の表示。経験式(015改訂)の保存分・今の設定は倍率、年率だった旧015の保存分は年率で出す
+  function degTxt(d, empirical) {
+    if (!(d > 0)) return 'なし';
+    return empirical === false ? '年' + String(Math.round(d * 1e6) / 1e4) + '%'
+      : '倍率' + String(Math.round(d * 100) / 100);
+  }
   function geo(x, t) { return Math.abs(x - 1) < 1e-12 ? t : (Math.pow(x, t) - 1) / (x - 1); }
   function cumMfr(b, a, r, q, t) { return b * (1 + r) * geo((1 + r) * q, t) - a * geo(q, t); }
   function paybackMfr(b, a, r, q, price) {
@@ -566,9 +578,12 @@
           : fx100 * 10 + bat100 * Math.min(k10, cap10) + nor100 * Math.max(0, k10 - cap10) - camp100 * 10;
         a = t > 0 ? Math.round(t / 1000) : 0;
       }
-      var kk = k == null ? 0 : k;
-      degSum += flat ? Math.min(4099 * Number(units), 0.06 * Math.pow(Math.max(0, kk - 650 * Number(units)), 2))
-                     : (kk > cap10 / 10 ? 4099 * Number(units) : 0);
+      // 劣化分はサーバー(kouji.sim_calc_model)と同じく、料金のある月だけ・月ごとに円へ丸める
+      if (b > 0) {
+        var kk = k == null ? 0 : k;
+        degSum += flat ? Math.min(4099 * Number(units), Math.round(0.06 * Math.pow(Math.max(0, kk - 650 * Number(units)), 2)))
+                       : (kk > cap10 / 10 ? 4099 * Number(units) : 0);
+      }
       before += b; after += a;
       months.push({ m: x.m, kwh: k, kwh_derived: d, before: b, after: a, saving: b - a });
     });
@@ -1356,19 +1371,27 @@
     // 劣化率(015 以降の保存分と試算。null = 015 より前の保存分で劣化なし。条件・注記には出さない)
     var degRaw = v.degradation_rate != null ? v.degradation_rate : r.degradation_rate;
     var degKnown = degRaw != null, degV = degOf({ degradation_rate: degRaw });
+    // 経験式の保存分・試算は degradation_model='empirical'。無い保存分は年率だった旧015
+    var degEmp = r.degradation_model === 'empirical';
     // 上昇率別の結果(画面では月別の後、印刷では1枚目に出すため2か所で使う)
-    var scenHtml = '<h3>電気料金の上昇率別 累計削減額と回収年数</h3><div class="scen">' +
+    var degYear = Number(r.degradation_year || 0);
+    var scenHtml = '<h3>20年間の累計削減額(電気料金の上昇率別)</h3><div class="scen">' +
       (r.scenarios || []).map(function (x) {
-        var n = function (val) { return '<dd class="' + (val < 0 ? 'neg' : '') + '">' + yen(val) + '</dd>'; };
-        return '<div><div class="sh">上昇率 年' + pct(x.rate) + '</div><dl>' +
-          '<dt>回収年数</dt><dd class="pb">' + years(x.payback_years) + '</dd>' +
-          '<dt>15年累計削減額</dt><dd>' + yen(x.cum15) + '</dd>' +
-          '<dt>15年 差引後</dt>' + n(x.net15) +
-          '<dt>20年累計削減額</dt><dd>' + yen(x.cum20) + '</dd>' +
-          '<dt>20年 差引後</dt>' + n(x.net20) + '</dl></div>';
+        var rr = Number(x.rate);
+        var b20 = cumM === 'manufacturer' && rr !== 0
+          ? r.before_year * (1 + rr) * geo(1 + rr, 20)
+          : r.before_year * geo(1 + rr, 20);
+        var a20 = b20 - x.cum20;
+        var avg = b20 > 0 ? x.cum20 / b20 : null;
+        return '<div><div class="sh">電気料金上昇率 年' + pct(x.rate) + ' の場合</div>' +
+          '<div class="big">-' + num(x.cum20) + '<small> 円</small></div>' +
+          '<div class="avg">平均削減率 ' + (avg == null ? '—' : pct(avg)) + '</div><dl>' +
+          '<dt>導入しない場合(20年)</dt><dd>' + yen(Math.round(b20)) + '</dd>' +
+          '<dt>導入した場合(20年)</dt><dd>' + yen(Math.round(a20)) + '</dd>' +
+          '<dt>回収年数</dt><dd class="pb">' + years(x.payback_years) + '</dd></dl></div>';
       }).join('') + '</div>' +
-      '<p class="small muted" style="margin:6px 0 0">差引後 = 累計削減額 − 購入価格(' + yen(r.purchase_price) + ')。回収年数 = 累計削減額が購入価格に達するまでの年数。' +
-      '累計は' + cumInfo.name + '(' + cumInfo.desc + ')' + (degV > 0 ? '・劣化' + degTxt(degV) : '') + 'で計算しています。</p>';
+      '<p class="small muted" style="margin:6px 0 0">回収年数 = 累計削減額が購入価格(' + yen(r.purchase_price) + ')に達するまでの年数。' +
+      '累計は' + cumInfo.name + '(' + cumInfo.desc + ')' + (degV > 0 ? '・劣化' + degTxt(degV, degEmp) : '') + 'で計算しています。</p>';
 
     var html = '<article class="report" id="report">' +
       '<header class="rp-head"><div class="rp-title">蓄電池導入による電気料金の削減試算</div>' +
@@ -1442,7 +1465,8 @@
         : '<dt>削減率</dt><dd>' + pct(v.reduction_rate_snapshot != null ? v.reduction_rate_snapshot : r.reduction_rate) + '(導入後の料金 = 導入前 ×(1 − 削減率))</dd>') +
       '<dt>上昇率</dt><dd>' + (r.scenarios || []).map(function (x) { return '年' + pct(x.rate); }).join(' / ') + '</dd>' +
       '<dt>累計の計算</dt><dd>' + cumInfo.name + '(' + cumInfo.desc + ')</dd>' +
-      (degKnown ? '<dt>劣化</dt><dd>' + degTxt(degV) + (degV > 0 ? '(使用量と生活パターンに応じて導入後の料金が年々増える前提)' : '') + '</dd>' : '') +
+      (degKnown ? '<dt>劣化</dt><dd>' + degTxt(degV, degEmp) + (degV > 0
+        ? (degEmp ? '(使用量と生活パターンに応じて導入後の料金が年々増える前提)' : '(毎年の削減額が年々減る前提)') : '') + '</dd>' : '') +
       '</dl></section>' +
 
       '<section><h3>ご注意</h3><ul class="rp-notes">' +
@@ -1479,8 +1503,11 @@
           '導入後の電気料金も上がった場合、累計削減額はこの試算より少なくなります。</li>'
         : '<li>電気料金は、導入前・導入後とも同じ上昇率で毎年上がる前提で計算しています。</li>') +
       (degV > 0
-        ? '<li>累計削減額・回収年数には、機器の劣化などにより毎年の削減額が' + degTxt(degV) + 'ずつ減る前提(n年目の削減額 ×(1 − ' +
-          String(Math.round(degV * 1e6) / 1e4) + '%)^(n−1))を含めています。実際の劣化の程度は使い方・環境により異なります。</li>'
+        ? (degEmp
+          ? '<li>累計削減額・回収年数には、機器の劣化などにより導入後の電気料金が年々増える前提(劣化' + degTxt(degV, true) +
+            '。使用量と生活パターンに応じて決まります)を含めています。実際の劣化の程度は使い方・環境により異なります。</li>'
+          : '<li>累計削減額・回収年数には、機器の劣化などにより毎年の削減額が' + degTxt(degV, false) + 'ずつ減る前提(n年目の削減額 ×(1 − ' +
+            String(Math.round(degV * 1e6) / 1e4) + '%)^(n−1))を含めています。実際の劣化の程度は使い方・環境により異なります。</li>')
         : '') +
       '<li>機器の保証期間は' + WARRANTY_YEARS + '年です。16年目以降の金額(20年累計など)は、故障しなかった場合の試算です。</li>' +
       (hasEst
@@ -1534,7 +1561,9 @@
     var cumChanged = isModel && st.cum_method != null && cumMethodOf(st) !== snapCum;
     // 劣化率(015)。015 より前の保存分は劣化なし(0)で計算していた
     var snapDeg = degOf({ degradation_rate: s.degradation_rate != null ? s.degradation_rate : r0.degradation_rate });
-    var degChanged = isModel && st.degradation_rate != null && Math.abs(degOf(st) - snapDeg) > 1e-9;
+    var snapDegEmp = r0.degradation_model === 'empirical';
+    var degChanged = isModel && st.degradation_rate != null &&
+      (Math.abs(degOf(st) - snapDeg) > 1e-9 || (snapDeg > 0 && !snapDegEmp));
     var redo = mine ?'「修正する」から保存し直すと、今の計算方式・設定で計算し直します。' : '';
     var oldTxt = oldKind === 'unit'
       ? '使用量 × 導入後単価 ' + unitTxt(s.unit_price_snapshot != null ? s.unit_price_snapshot : r0.unit_price_after)
@@ -1558,7 +1587,7 @@
       (changed ? '<div class="notice warn">この試算は保存した時点の設定(' + esc(modelTxt(snapModel)) + '・上昇率 ' + snap.map(pct).join('・') + ')で計算しています。' +
         '今の設定は ' + esc(modelTxt(curModel)) + '・上昇率 ' + cur.map(pct).join('・') + 'です。' + redo + '</div>' : '') +
       (cumChanged || degChanged ? '<div class="notice warn">この試算の累計削減額・回収年数は、保存した時点の' + CUM_METHODS[snapCum].name +
-        '(' + CUM_METHODS[snapCum].desc + ')・劣化' + degTxt(snapDeg) + 'で計算しています。' +
+        '(' + CUM_METHODS[snapCum].desc + ')・劣化' + degTxt(snapDeg, snapDegEmp) + 'で計算しています。' +
         '今の設定は' + CUM_METHODS[cumMethodOf(st)].name + '・劣化' + degTxt(degOf(st)) + 'です。' + redo + '</div>' : '') +
       acts + '</div>' +
       '<div class="sim-out" style="margin-top:12px">' + reportHtml(s) + '</div>' +
