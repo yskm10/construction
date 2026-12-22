@@ -16,7 +16,8 @@
 .sim .hint { font-size: 14px; color: var(--ink-soft); font-weight: 500; margin-top: 4px; }
 .sim a.card.proj { display: block; min-width: 0; }
 .sim .proj .name { overflow-wrap: anywhere; }
-.sim .proj .dl dt { white-space: normal; }
+.sim .proj .dl { grid-template-columns: minmax(0, 1fr) auto; }
+.sim .proj .dl dt { white-space: normal; overflow-wrap: anywhere; }
 .sim .proj .dl dd { white-space: nowrap; }
 /* 月別の入力(3列: 月 / 料金 / 使用量) */
 .mgrid { display: grid; grid-template-columns: 3.2em minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px; align-items: center; }
@@ -116,9 +117,9 @@
    2枚目 = 月別の表・試算の条件・ご注意(.rp-page2 の前で改ページ)
    画面の並び・見た目は変えない(画面用の上昇率の欄は .screen-only で印刷から外す) */
 @media print {
-  @page { size: A4; margin: 10mm 11mm; }
+  @page { size: A4; margin: 0; }
   body { background: #fff; font-size: 11px; }
-  .wrap { max-width: none; padding: 0; }
+  .wrap { max-width: none; padding: 10mm 11mm; }
   .no-print, .toast, dialog { display: none !important; }
   .print-only { display: block; }
   .screen-only { display: none !important; }
@@ -139,7 +140,6 @@
   .scen dl { font-size: 11px; gap: 1px 6px; }
   .scen dd.pb { font-size: 14px; }
   .scen .big { font-size: 21px; }
-  .rp-head { display: none; }
   .chart .legend { font-size: 11px; margin-bottom: 3px; }
   .chart .crow { padding: 1px 0; }
   .chart .crow > span { font-size: 11px; }
