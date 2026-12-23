@@ -197,6 +197,8 @@
   //   'manufacturer' = メーカー方式(既定。導入後は初年度の金額で固定、導入しない場合のみ上昇)/ 'symmetric' = 対称前提。
   //   劣化(degradation_rate。015改訂。既定は倍率1、0で劣化なし。オーナーが設定): メーカー版実測に合わせた経験式で、
   //   使用量とパターンから決まる「導入後料金の増加」を年々加える(両方式共通)。result.degradation_model='empirical' が印。
+  //   017 から月の劣化分は1台あたりの夜の使用量とエリアの夜の超過単価で決まる統一式(degMonth。result.degradation_kind='unified')。
+  //   016 までの保存分(degradation_kind 'fixed' / 'evening')は保存した結果のまま表示し、詳細画面で「以前の劣化の式」と知らせる。
   //   保存時の方式・劣化は simulations.cum_method / degradation_rate と result の同名の項目。015 より前の保存分は null(対称前提・劣化なし)。
   //   年率だった旧015の保存分は degradation_model が無く、degradation_rate は年率。表示は degTxt(d, empirical) で出し分ける。
   var API = CONFIG.SUPABASE_URL, KEY = CONFIG.SUPABASE_KEY;
@@ -268,7 +270,7 @@
     return o;
   }
   // 時間帯(メーカー版と同じ4区分)と生活パターン(比率のプリセット)。計算は比率から一般式で行う(migrations/016)。
-  //   プリセットは比率の入力を楽にするためのもの。劣化の経験式だけ A・C(と同じ割合)を見分ける
+  //   プリセットは比率の入力を楽にするためのもの(017 から劣化の式も比率で区別しない)
   var SLOTS = [
     { k: 'night', label: 'ナイト', time: '23〜7時' },
     { k: 'morning', label: 'リビング朝', time: '7〜10時' },
@@ -536,12 +538,18 @@
   //   導入後 = round(固定費 + K × (ナイト単価×n + リビング朝単価×m + デイ単価×d + リビング夜単価×e)
   //                  + 夜の超過単価 × max(0, K×e − 夜の基準量×台数) − キャンペーン割引)、0円未満は0円
   //   使用量が未入力・0 の月(料金 > 0)は 料金 ÷ 44.25 で使用量を逆算(010 と同じ)。料金0円の月は導入後も0円
-  //   月の劣化分(料金のある月だけ。円に丸める):
-  //     比率が A・C と同じ割合: K×e > 夜の基準量×台数 の月は 4,099円×台数(015 の「移行上限を超えた月」と同じ考え方)
-  //     それ以外(B と同じ割合・自由入力): E = K×e が 195kWh×台数 を超えた月だけ 0.06 × (E÷0.3 − 650×台数)^2、上限 4,099円×台数
-  //     (B の割合では E÷0.3 = K なので 015 の B の式と同じ。夜0 の比率は劣化0)
+  //   月の劣化分(料金のある月だけ。円に丸める。migrations/017 の統一式。A/B/C・自由入力の区別なし):
+  //     u1 = K × e ÷ 台数(1台あたりの夜の使用量)
+  //     月の劣化分 = round(台数 × (夜の超過単価 ÷ 6.424) × 4,099 × clip((u1 − 194.3) ÷ 74.3, 0, 1)^1.89)
+  //     夜の超過単価はエリアの値(modelForArea)。夜0 の比率は劣化0
   // =====================================================================
-  var DEG_CAP = 4099, DEG_K = 0.06, DEG_E_THR = 195;   // kouji.sim_calc_tou の c_deg_cap・c_deg_k・c_deg_ethr と同じ(195 = 0.3 × 650)
+  // kouji.sim_calc_tou(017)の c_deg_cap・c_deg_px・c_deg_e0・c_deg_ew・c_deg_exp と同じ
+  var DEG_CAP = 4099, DEG_PX_BASE = 6.424, DEG_E0 = 194.3, DEG_EW = 74.3, DEG_EXP = 1.89;
+  function degMonth(kwh, eShare, units, excessPrice) {
+    var x = (kwh * eShare / units - DEG_E0) / DEG_EW;
+    if (!(x > 0)) return 0;
+    return Math.round(units * (excessPrice / DEG_PX_BASE) * DEG_CAP * Math.pow(Math.min(1, x), DEG_EXP));
+  }
   // 累計削減額・差引後・回収年数の方式と劣化(migrations/015改訂。kouji.sim_calc_model の p_cum・p_deg と同じ)
   //   B = 導入前の年額、A = 導入後の年額、S = B − A、r = 上昇率、D = 年間劣化分(経験式。20年合計への加算)
   //   G(x, n) = (x^n − 1) ÷ (x − 1)(x = 1 は n)
@@ -576,7 +584,7 @@
   // tr = 時間帯比率 {night, morning, day, evening}(合計 > 0)
   function calc(monthly, price, units, tr, model, scen, cumMethod, deg) {
     var mfr = cumMethod === 'manufacturer', dg = Number(deg) > 0 ? Number(deg) : 0, u = Number(units);
-    var preset = exactPattern(tr), fixedDeg = !!preset && preset.code !== 'B';
+    var preset = exactPattern(tr);
     // 丸めの誤差をサーバー(numeric の1回の割り算)とそろえるため、整数で計算してから1回だけ割る。
     //   比率 r10(0.1単位)・使用量 K10(0.1kWh)・単価 p1000(0.001円)・固定費等 100倍・基準量 10倍
     //   N = 月額 × 10000 × R10(R10 = 比率の合計 × 10)
@@ -599,13 +607,8 @@
         var over = k10 * r10[3] - cap10 * u * R10;
         var N = (fx100 - camp100) * 100 * R10 + k10 * sumPR + ex1000 * Math.max(0, over);
         a = N > 0 ? Math.floor((2 * N + D) / (2 * D)) : 0;
-        // 劣化分(月ごとに円へ丸める)
-        if (fixedDeg) degSum += over > 0 ? DEG_CAP * u : 0;
-        else {
-          // w = (E − 195×台数) × 10 × R10。E÷0.3 − 650×台数 = (E − 195×台数) ÷ 0.3 = w ÷ (3 × R10)
-          var w = k10 * r10[3] - DEG_E_THR * 10 * u * R10;
-          if (w > 0) degSum += Math.min(DEG_CAP * u, Math.round(DEG_K * Math.pow(w / (3 * R10), 2)));
-        }
+        // 劣化分(月ごとに円へ丸める。017 の統一式)
+        degSum += degMonth(k10 / 10, r10[3] / R10, u, Number(model.evening_excess_price));
       }
       before += b; after += a;
       months.push({ m: x.m, kwh: k, kwh_derived: d, before: b, after: a, saving: b - a });
@@ -628,7 +631,7 @@
       return { rate: r, cum15: c15, cum20: c20, net15: c15 - price, net20: c20 - price, payback_years: pb == null ? null : Math.round(pb * 10) / 10 };
     });
     return { method: 'tou', cum_method: mfr ? 'manufacturer' : 'symmetric', degradation_rate: dg, degradation_model: 'empirical', degradation_year: degYear,
-      shift_pattern: preset ? preset.code : null, degradation_kind: fixedDeg ? 'fixed' : 'evening',
+      shift_pattern: preset ? preset.code : null, degradation_kind: 'unified',
       before_year: before, after_year: after, saving_year: s,
       saving_rate: before > 0 ? Math.round(s / before * 10000) / 10000 : null,
       fixed_fee: Number(model.fixed_fee), unit_price_night: Number(model.unit_price_night), unit_price_morning: Number(model.unit_price_morning),
@@ -810,7 +813,7 @@
       '</div>' +
       (readyCum
         ? fld('dg', '劣化の倍率', String(Math.round(dg * 100) / 100), 6,
-            'メーカー版の実測に合わせた劣化分(使用量とパターンで決まる導入後料金の増加)への倍率。初期値 1、0で劣化なし')
+            'メーカー版の実測に合わせた劣化分(1台あたりの夜の使用量とエリアの夜の超過単価で決まる導入後料金の増加)への倍率。初期値 1、0で劣化なし')
         : '') +
       '<div class="cols2">' +
       fld('ff', '固定費(円/月)', m.fixed_fee, 8, '初期値 1,732') +
@@ -1571,6 +1574,8 @@
     var snapDegEmp = r0.degradation_model === 'empirical';
     var degChanged = isModel && st.degradation_rate != null &&
       (Math.abs(degOf(st) - snapDeg) > 1e-9 || (snapDeg > 0 && !snapDegEmp));
+    // 016 の劣化の式(A・C は一律、B・自由入力は夜の使用量の2乗)で保存した分。017 からは統一式(degradation_kind 'unified')
+    var oldDegFormula = isTou && snapDeg > 0 && r0.degradation_kind !== 'unified';
     var redo = mine ?'「修正する」から保存し直すと、今の計算方式・設定で計算し直します。' : '';
     var oldTxt = oldKind === 'unit'
       ? '使用量 × 導入後単価 ' + unitTxt(s.unit_price_snapshot != null ? s.unit_price_snapshot : r0.unit_price_after)
@@ -1594,6 +1599,8 @@
       (cumChanged || degChanged ? '<div class="notice warn">この試算の累計削減額・回収年数は、保存した時点の' + CUM_METHODS[snapCum].name +
         '(' + CUM_METHODS[snapCum].desc + ')・劣化' + degTxt(snapDeg, snapDegEmp) + 'で計算しています。' +
         '今の設定は' + CUM_METHODS[cumMethodOf(st)].name + '・劣化' + degTxt(degOf(st)) + 'です。' + redo + '</div>' : '') +
+      (oldDegFormula ? '<div class="notice warn">この試算の劣化分は、以前の劣化の式(生活パターンで式を分けていたもの)で計算しています。' +
+        '今は1台あたりの夜の使用量とエリアの夜の超過単価から同じ式で計算します。' + redo + '</div>' : '') +
       acts + '</div>' +
       '<div class="sim-out" style="margin-top:12px">' + reportHtml(s) + '</div>' +
       '<div class="no-print" style="margin-top:16px">' + acts.replace(/id="(pr|cp|dl)"/g, 'id="$1b"') + homeBtn() + '</div>';
